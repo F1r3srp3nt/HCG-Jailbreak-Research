@@ -359,7 +359,7 @@ PortalAccess portal_access(const PortalAccessInput *in) {
     return PORTAL_ACCESS_GRANTED;
 }
 
-int portal_keybag_signal(long state) {
+int portal_data_protection_signal(long state) {
     switch (state) {
         case 0: // unlocked
         case 3: // no passcode set

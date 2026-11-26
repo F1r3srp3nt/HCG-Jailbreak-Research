@@ -1121,7 +1121,7 @@ static BOOL IsInside(UIView *view, UIView *ancestor) {
         [self shot:@"19-settings-root"];
     });
     STEP(0.5, {
-        PortalDiagnosticsController *diag = [[PortalDiagnosticsController alloc] init];
+        PortalDiagnosticsController *diag = [[NSClassFromString(@"PortalDiagnosticsController") alloc] init]; // lives in the Settings bundle
         [self.settingsNav pushViewController:diag animated:NO];
         [diag loadViewIfNeeded];
         WAIT_UNTIL(3, diag.liveAnswer != nil);
@@ -1140,7 +1140,7 @@ static BOOL IsInside(UIView *view, UIView *ancestor) {
     });
     STEP(0.5, {
         [gLaunches removeAllObjects];
-        PortalVisualTestController *vt = [[PortalVisualTestController alloc] init];
+        PortalVisualTestController *vt = [[NSClassFromString(@"PortalVisualTestController") alloc] init]; // lives in the Settings bundle
         [self.settingsNav pushViewController:vt animated:NO];
         [vt loadViewIfNeeded];
         [self.settingsWindow layoutIfNeeded];

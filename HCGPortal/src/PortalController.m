@@ -566,7 +566,7 @@ static int PortalSignal(BOOL known, BOOL value) {
     // -[UIApplication isProtectedDataAvailable]. Both raw values are reported.
     BOOL uiProtectedData = [UIApplication sharedApplication].isProtectedDataAvailable;
     long mkb = PortalReadMobileKeyBagState();
-    int dataProtection = mkb >= 0 ? portal_keybag_signal(mkb) : (uiProtectedData ? PORTAL_SIGNAL_YES : PORTAL_SIGNAL_NO);
+    int dataProtection = mkb >= 0 ? portal_data_protection_signal(mkb) : (uiProtectedData ? PORTAL_SIGNAL_YES : PORTAL_SIGNAL_NO);
 #ifdef PORTAL_PREVIEW_HOST
     if (_previewProtectedData >= 0) dataProtection = _previewProtectedData != 0 ? PORTAL_SIGNAL_YES : PORTAL_SIGNAL_NO;
 #endif

@@ -208,7 +208,7 @@ PortalAccess portal_access(const PortalAccessInput *in);
 // The device lock state as MobileKeyBag reports it (MKBGetDeviceLockState): 0 unlocked, 1 locked, 2 locking,
 // 3 no passcode (data protection disabled). Unlocked and no-passcode -> YES (the other sources still require the
 // Lock Screen to be dismissed); locked and locking -> NO; any other value -> UNKNOWN (fail closed).
-int portal_keybag_signal(long mobileKeyBagState);
+int portal_data_protection_signal(long mobileKeyBagState);
 const char *portal_access_name(int access);
 
 typedef struct {

@@ -333,10 +333,10 @@ static void test_access(void) {
     CHECK(granted == 4, "granted for exactly the 4 inputs (secure app no/unknown x screen on/unknown), got %d", granted);
 
     // MobileKeyBag lock state -> data-protection signal.
-    CHECK(portal_keybag_signal(0) == PORTAL_SIGNAL_YES && portal_keybag_signal(3) == PORTAL_SIGNAL_YES, "keybag unlocked / no passcode");
-    CHECK(portal_keybag_signal(1) == PORTAL_SIGNAL_NO && portal_keybag_signal(2) == PORTAL_SIGNAL_NO, "keybag locked / locking");
+    CHECK(portal_data_protection_signal(0) == PORTAL_SIGNAL_YES && portal_data_protection_signal(3) == PORTAL_SIGNAL_YES, "keybag unlocked / no passcode");
+    CHECK(portal_data_protection_signal(1) == PORTAL_SIGNAL_NO && portal_data_protection_signal(2) == PORTAL_SIGNAL_NO, "keybag locked / locking");
     for (long v = -5; v < 50; v++)
-        if (v < 0 || v > 3) CHECK(portal_keybag_signal(v) == PORTAL_SIGNAL_UNKNOWN, "unknown keybag state %ld fails closed", v);
+        if (v < 0 || v > 3) CHECK(portal_data_protection_signal(v) == PORTAL_SIGNAL_UNKNOWN, "unknown keybag state %ld fails closed", v);
 
     // Named scenarios.
     PortalAccessInput unlocked = {PORTAL_SIGNAL_YES, PORTAL_SIGNAL_NO, PORTAL_SIGNAL_NO, PORTAL_SIGNAL_NO, PORTAL_SIGNAL_YES};

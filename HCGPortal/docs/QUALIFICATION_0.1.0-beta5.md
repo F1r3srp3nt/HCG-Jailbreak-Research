@@ -1,15 +1,32 @@
 # HCG Portal 0.1.0~beta5: physical test (no SSH needed)
 
-Beta 5 is a **diagnostic candidate**. It is not published, and it is not device-validated until you confirm the 14
+Beta 5 is a **diagnostic candidate** in HCG Repo Candidate (temporarily free). It is not device-validated until you confirm the 14
 criteria below. Everything is done on the iPhone.
 
-## Install (Files app, Sileo or Filza)
+## Test devices
+
+1. **Primary:** iPhone 11 Pro Max, iOS 17.4, Dopamine (rootless). Run all 14 criteria here first.
+2. **Compatibility:** iPhone 13 Pro, iOS 16.5. Run criteria 1–8, 11 and 14, and send Copy Diagnostics from each phone.
+
+## Install from HCG Repo Candidate (recommended)
+
+1. **If Portal is installed and on, turn it off first:** Settings › HCG Portal › Enable HCG Portal → off.
+2. Sileo or Zebra: add the source `https://repo.hakmicapitalgroup.com/repo/candidate/` if it isn't already there,
+   then refresh.
+3. Open **HCG Portal (Beta)**, check the version reads **0.1.0~beta5**, then tap Upgrade (or Get) and confirm.
+4. **Respring** when asked.
+5. Check it is the approved package: in NewTerm, `dpkg-query -W com.hakmicapitalgroup.portal` prints `0.1.0~beta5`.
+   The package manager has already verified the download against the repository's SHA-256
+   `4e00a61a3333917f2cdb3bf1da2d2104007101d7104b6476b2d461800200e09f`. Rendering Diagnostics stage 4 also shows
+   `0.1.0-beta5`.
+
+## Or install the file (Files app, Sileo or Filza)
 
 1. Save `com.hakmicapitalgroup.portal_0.1.0~beta5_iphoneos-arm64.deb` to the Files app (AirDrop, iCloud Drive or a
    download).
 2. Before installing, check the SHA-256 shown in Filza (long-press the file › Get Info › SHA-256 where available)
-   against the published value.
-3. **If Portal is installed and on, turn it off first:** Settings › HCG Portal › Enable HCG Portal → off.
+   against `4e00a61a3333917f2cdb3bf1da2d2104007101d7104b6476b2d461800200e09f` (385,444 bytes).
+3. Turn Portal off first if it is installed and on (as above).
 4. In Files, tap the `.deb` › Share › **Open in Sileo** (or open it in Filza and tap Install). Confirm, then
    **Respring**.
 

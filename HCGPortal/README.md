@@ -33,6 +33,28 @@ first** — the normal iOS request — and only the action you chose runs after 
 
 ## Status
 
+> **0.1.0~beta5: diagnostic candidate for physical-device rendering (not published, not device-validated).**
+>
+> - Settings › HCG Portal adds three tools:
+>   - **Rendering Diagnostics:** every stage with its evidence, a history, and Copy Diagnostics.
+>   - **Visual Test in Settings:** the real renderer and touch code inside Settings.
+>   - **Cover Sheet Test Orb:** a static, fixed test orb on the unlocked Cover Sheet.
+> - The hook API is also looked up in the injector's own library.
+> - Cover Sheet visibility uses `-isVisible`.
+> - Data protection is read from `MKBGetDeviceLockState` (read only).
+> - Physical test: `docs/QUALIFICATION_0.1.0-beta5.md`.
+>
+> Package: `com.hakmicapitalgroup.portal_0.1.0~beta5_iphoneos-arm64.deb`, 385,444 bytes, SHA-256
+> `4e00a61a3333917f2cdb3bf1da2d2104007101d7104b6476b2d461800200e09f`, commit `531d3dc`, *HCG Portal build* run
+> [45876610604](https://github.com/F1r3srp3nt/HCG-Jailbreak-Research/actions/runs/45876610604) (artifact 15146455798).
+>
+> - Native build: Xcode 16.4 (16F6), arm64e ABI `0x80000002`, build ID `531d3dcdc83d`.
+> - `validate.sh --require-new-abi`: 0 failures / 0 warnings, in CI and on the downloaded bytes. No Substrate load
+>   command; no unlock request; MobileKeyBag limited to the read-only state call.
+> - Host tests: 2,927,412 checks.
+> - Simulator runtime tests: passed. Simulator preview (run 45876610538): 147 checks passed, 0 failed. These are
+>   Simulator results only, not physical rendering.
+
 > **0.1.0~beta4 (development build, branch `claude/portal-0.1.0-beta4-unlock-gate`): unlock gating and touch repair.**
 >
 > - Portal works only on an unlocked iPhone, on the Cover Sheet pulled down after unlocking. It shows nothing on the

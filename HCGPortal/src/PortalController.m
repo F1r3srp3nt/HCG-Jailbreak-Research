@@ -172,6 +172,7 @@ static NSString *PortalRectString(CGRect r) {
     NSDate *_bootstrappedAt;
     CFTimeInterval _grantedAt;
     BOOL _coverSheetVisibleAtGrant;
+    BOOL _settling;
 }
 
 + (instancetype)shared {
@@ -859,6 +860,7 @@ static int PortalSignal(BOOL known, BOOL value) {
         // Right after an unlock the Lock Screen slides away while iOS already reports unlocked: wait
         // briefly so the portal never flashes on it. Pulled down later, the Cover Sheet attaches at once.
         BOOL settling = _access.granted && _coverSheetVisibleAtGrant && CACurrentMediaTime() - _grantedAt < 0.7;
+        _settling = settling;
         if (settling) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [self update];
@@ -903,7 +905,8 @@ static int PortalSignal(BOOL known, BOOL value) {
         v.killSwitch = 0;
         v.fault = _faulted;
         v.hostAttached = host != nil || !eligible; // when not eligible, report the real reason
-        v.coverSheetVisible = coverSheetVisible;
+        // While settling nothing is attached: report it as not yet on the Cover Sheet, never as shown.
+        v.coverSheetVisible = coverSheetVisible && !settling;
         v.screenOn = _screenOn;
         v.accessGranted = _access.granted;
         v.opening = _opening;
@@ -1005,6 +1008,7 @@ static int PortalSignal(BOOL known, BOOL value) {
         case PORTAL_VIS_NO_HOST: return [NSString stringWithFormat:@"no Cover Sheet container: %@", _hostSummary ?: @""];
         case PORTAL_VIS_SCREEN_OFF: return @"screen off";
         case PORTAL_VIS_NOT_COVER_SHEET:
+            if (_settling) return @"just unlocked: waiting 0.7 s for the Lock Screen to finish sliding away";
             return [NSString stringWithFormat:@"Cover Sheet not on screen (%@). Pull it down from the top after unlocking.", _coverSheetRaw ?: @"?"];
         case PORTAL_VIS_OPENING: return @"opening a destination";
         case PORTAL_VIS_NO_ROOM:

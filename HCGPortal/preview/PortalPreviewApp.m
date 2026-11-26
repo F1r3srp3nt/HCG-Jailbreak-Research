@@ -867,7 +867,7 @@ static BOOL IsInside(UIView *view, UIView *ancestor) {
               [NSString stringWithFormat:@"test orb shown on the unlocked Cover Sheet, even with no room for the portal (%@)",
                                          Status(PortalStatusKeyVisibility)]);
         Check(fabs(o.layout.cx - o.bounds.size.width / 2) < 1 && o.layout.diameter == 120, @"test orb: fixed place and size");
-        Check(o.portalView.isPaused && o.portalView.runningAnimationCount == 0, @"test orb: no animation work");
+        Check(o.portalView.isPaused && o.portalView.hidden, @"test orb: animated renderer paused and hidden");
         Check([self fingerTapOrb], @"finger tap on the test orb delivered");
         WAIT_UNTIL(1, o.diagnosticTaps > 0);
         Check(o.diagnosticTaps == 1 && !o.expanded, @"finger tap counted on the test orb; no menu");

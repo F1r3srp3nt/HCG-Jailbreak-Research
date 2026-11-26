@@ -410,6 +410,9 @@ done
 REQUEST='unlockWithRequest|createUnlockRequest|SBLockScreenUnlockRequest|unlockUIFromSource'
 hits=$(grep -E "$REQUEST" "$WORK/dylib.strings" "$WORK/prefs.strings" | sort -u || true)
 [ -z "$hits" ] && pass "no authentication or unlock request is made (Portal only reads iOS's lock state)" || fail "unlock-request references: $hits"
+# 0.1.0~beta5: the device lock state may be READ (MKBGetDeviceLockState); no other MobileKeyBag function.
+mkb=$(grep -oE 'MKB[A-Za-z]+' "$WORK/dylib.strings" "$WORK/prefs.strings" | sed 's/^[^:]*://' | sort -u | grep -vx 'MKBGetDeviceLockState' || true)
+[ -z "$mkb" ] && pass "MobileKeyBag: only the read-only MKBGetDeviceLockState is referenced" || fail "MobileKeyBag functions beyond MKBGetDeviceLockState: $mkb"
 BYPASS='attemptUnlockWithPasscode|_attemptUnlockWithPasscode|attemptUnlockWithMesa|unlockUIFromSource|_finishUIUnlockFromSource|setPasscode|MCPasscodeManager|MCProfileConnection|SBFUserAuthenticationController|_setAuthenticated|keybag|MKBUnlockDevice|LAContext|evaluatePolicy'
 hits=$(grep -E "$BYPASS" "$WORK/dylib.strings" "$WORK/prefs.strings" | sort -u || true)
 [ -z "$hits" ] && pass "no passcode, keybag or unlock-without-authentication API is referenced" || fail "authentication-bypass references: $hits"

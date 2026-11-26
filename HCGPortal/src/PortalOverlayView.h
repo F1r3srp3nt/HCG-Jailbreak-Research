@@ -41,6 +41,8 @@ NS_ASSUME_NONNULL_BEGIN
 @optional
 /// Just before the menu opens: the last chance to refresh the destinations' availability.
 - (void)portalOverlayWillExpand:(PortalOverlayView *)overlay;
+/// Diagnostic mode only: the test orb was activated (tap, VoiceOver).
+- (void)portalOverlayDiagnosticTap:(PortalOverlayView *)overlay;
 @end
 
 /// What happened to touches that landed on Portal's controls since SpringBoard started:
@@ -56,6 +58,10 @@ NSDictionary<NSString *, id> *PortalOverlayTouchDiagnostics(void);
 @property (nonatomic, readonly, copy) NSString *ringName;  // "main" or "apps"
 @property (nonatomic) BOOL animationsAllowed;              // NO with Reduce Motion
 @property (nonatomic) int palette;                         // item accents
+/// 0.1.0~beta5: a minimal, static, unmistakable test orb (solid colour, "PORTAL TEST" and a tap count),
+/// no animation, no menu. Taps are counted and reported to the delegate. Same touch path as the real orb.
+@property (nonatomic) BOOL diagnosticMode;
+@property (nonatomic, readonly) NSInteger diagnosticTaps;
 
 - (void)applyLayout:(PortalLayout)layout safe:(PortalRect)safe animated:(BOOL)animated;
 - (void)setMainItems:(NSArray<PortalMenuItem *> *)items;

@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.1.0~beta5
+
+Diagnostic candidate for physical-device rendering. **Simulator validated only. Not device-validated** until the
+owner confirms the physical acceptance criteria.
+
+- **Rendering Diagnostics** (Settings › HCG Portal), no SSH needed:
+  - It asks SpringBoard for a fresh report and says whether SpringBoard answered.
+  - It then shows every stage with its evidence: package, Settings bundle, loaded tweak, kill switch, Enable, engine,
+    hooks (route and call counts), lock-state sources (raw values), Cover Sheet flags (raw values), host and window,
+    attachment, frames, visibility, ancestors that hide, fade or clip, what a touch at the orb's centre reaches,
+    touches received, animation state, last attempt, last presentation and the exact refusal reason.
+  - It ends with a timestamped history of the last 80 events.
+  - **Copy Diagnostics** copies all of it. A stage is marked ✓ only from reported evidence.
+- **Visual Test in Settings:** the real portal renderer and touch code inside Settings (never on the Lock Screen),
+  with live checks for renderer, artwork, layout, animation, orb tap, menu and destinations. Nothing is opened.
+- **Cover Sheet Test Orb** (switch, off by default):
+  - A static, unmistakable test orb replaces the portal on the Cover Sheet of an unlocked iPhone.
+  - It sits at a fixed place, never "no room", with no animation and no menu, and counts taps.
+  - It is gated exactly like the portal: locking removes it.
+- **Hook API lookup:** if `MSHookMessageEx` is not already loaded in SpringBoard, Portal loads the injector's own
+  library from its rootless path (ElleKit `libellekit` / `libsubstrate`). The route, or the paths tried, is reported.
+  It still stays inactive if none is found.
+- **Cover Sheet visibility** uses `-isVisible` (then `-isPresented`), as other HCG tweaks do. 0.1.0~beta4's
+  `-isVisibleAndNotDisappearing` is now only reported. A short settle delay after an unlock prevents a flash while
+  the Lock Screen slides away.
+- **Data protection** is read from MobileKeyBag's device lock state (`MKBGetDeviceLockState`, read only), falling
+  back to `-[UIApplication isProtectedDataAvailable]`. Both raw values are reported. Unknown values fail closed.
+  `validate.sh` allows no other MobileKeyBag function.
+- Nexus row in Settings: reports what SpringBoard sees. Nexus 0.6.0~beta1 provides `HCGNexusPortalInterface` v1.
+
 ## 0.1.0~beta4
 
 Unlock-gated access, and a repair for "the portal is drawn but does not respond". **Development build: Simulator

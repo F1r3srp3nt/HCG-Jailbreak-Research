@@ -55,7 +55,8 @@ done
 # The real Settings bundle: its view controllers; the model, solver and
 # renderer resolve against the app (-bundle_loader), Preferences at run time.
 B="$APP/HCGPortalPrefs.bundle"; mkdir -p "$B" "$OUT/obj/prefs"
-for f in PortalRootListController.m PortalPlacementController.m PortalAppsController.m PortalPreviewView.m PortalTheme.m; do
+for f in PortalRootListController.m PortalPlacementController.m PortalAppsController.m PortalPreviewView.m PortalTheme.m \
+         PortalDiagnosticsReport.m PortalDiagnosticsController.m PortalVisualTestController.m; do
 	"${CC[@]}" "${STRICT[@]}" "${DEFS[@]}" "${INC[@]}" -I"$OUT/inc" -c "preferences/$f" -o "$OUT/obj/prefs/$f.o"
 done
 "${CC[@]}" -bundle -bundle_loader "$APP/PortalPreview" -undefined dynamic_lookup "$OUT"/obj/prefs/*.o \

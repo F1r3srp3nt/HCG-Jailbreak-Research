@@ -60,6 +60,52 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
+			<string>Rendering Diagnostics shows what SpringBoard reports for every step from loading to drawing and touch, with a history; Copy Diagnostics puts it on the clipboard. Visual Test runs the real portal inside Settings only. Cover Sheet Test Orb replaces the portal with a simple static test orb (no animation, no menu) on the Cover Sheet of an unlocked iPhone: use it first, then turn it off for the full portal.</string>
+			<key>id</key>
+			<string>diagnosticsGroup</string>
+			<key>label</key>
+			<string>Diagnostics</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>openDiagnostics:</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>id</key>
+			<string>openDiagnostics</string>
+			<key>label</key>
+			<string>Rendering Diagnostics</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>openVisualTest:</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>id</key>
+			<string>openVisualTest</string>
+			<key>label</key>
+			<string>Visual Test in Settings</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.hakmicapitalgroup.portal/preferences-changed</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.hakmicapitalgroup.portal</string>
+			<key>id</key>
+			<string>diagnosticOrb</string>
+			<key>key</key>
+			<string>diagnosticOrb</string>
+			<key>label</key>
+			<string>Cover Sheet Test Orb</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
 			<string>On the Cover Sheet the portal sits below the clock and widgets and above notifications. It moves, shrinks, collapses to a small orb or hides when notifications, media controls, the flashlight or the camera need the space.</string>
 			<key>id</key>
 			<string>placementGroup</string>

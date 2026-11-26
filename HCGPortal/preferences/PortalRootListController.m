@@ -13,6 +13,8 @@
 
 #import "PortalAppsController.h"
 #import "PortalCompanions.h"
+#import "PortalDiagnosticsController.h"
+#import "PortalVisualTestController.h"
 #import "PortalPlacementController.h"
 #import "PortalPreferences.h"
 #import "PortalPreviewView.h"
@@ -210,7 +212,7 @@ static void PortalStatusUpdated(CFNotificationCenterRef center, void *observer, 
         }
     }
     NSString *identifier = [self specifierAtIndexPath:indexPath].identifier;
-    if ([@[ @"openPlacement", @"openApps" ] containsObject:identifier]) {
+    if ([@[ @"openPlacement", @"openApps", @"openDiagnostics", @"openVisualTest" ] containsObject:identifier]) {
         cell.textLabel.textColor = PortalTheme.textPrimary;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         cell.accessibilityTraits |= UIAccessibilityTraitButton;
@@ -291,7 +293,12 @@ static void PortalStatusUpdated(CFNotificationCenterRef center, void *observer, 
 
 - (NSString *)nexusStatus:(PSSpecifier *)specifier {
     if (![PortalCompanions nexusInstalled]) return @"HCG Nexus not installed";
-    return @"Installed: needs Nexus update";
+    // Whether Nexus offers the open interface is known only inside SpringBoard: use its report.
+    NSString *companions = [PortalPreferences readStatus][PortalStatusKeyCompanions];
+    if (![companions isKindOfClass:[NSString class]]) return @"Installed";
+    if ([companions containsString:@"open interface v1"]) return @"Installed: opens from Portal";
+    if ([companions containsString:@"no open interface"]) return @"Installed: this Nexus can't be opened";
+    return @"Installed";
 }
 
 - (NSString *)backgroundsStatus:(PSSpecifier *)specifier {
@@ -319,6 +326,14 @@ static void PortalStatusUpdated(CFNotificationCenterRef center, void *observer, 
 
 - (void)openApps:(PSSpecifier *)specifier {
     [self.navigationController pushViewController:[[PortalAppsController alloc] init] animated:YES];
+}
+
+- (void)openDiagnostics:(PSSpecifier *)specifier {
+    [self.navigationController pushViewController:[[PortalDiagnosticsController alloc] init] animated:YES];
+}
+
+- (void)openVisualTest:(PSSpecifier *)specifier {
+    [self.navigationController pushViewController:[[PortalVisualTestController alloc] init] animated:YES];
 }
 
 - (void)confirmWithTitle:(NSString *)title message:(NSString *)message handler:(void (^)(void))handler {

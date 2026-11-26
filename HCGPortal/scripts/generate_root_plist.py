@@ -53,6 +53,14 @@ ITEMS = [
     value("engineStatus", "Status", "engineStatus:"),
     value("visibilityStatus", "On the Cover Sheet", "visibilityStatus:"),
     group("statusDetailGroup"),
+    group("diagnosticsGroup", "Diagnostics",
+          "Rendering Diagnostics shows what SpringBoard reports for every step from loading to drawing and touch, with a "
+          "history; Copy Diagnostics puts it on the clipboard. Visual Test runs the real portal inside Settings only. "
+          "Cover Sheet Test Orb replaces the portal with a simple static test orb (no animation, no menu) on the "
+          "Cover Sheet of an unlocked iPhone: use it first, then turn it off for the full portal."),
+    button("openDiagnostics", "Rendering Diagnostics", "openDiagnostics:"),
+    button("openVisualTest", "Visual Test in Settings", "openVisualTest:"),
+    pref("PSSwitchCell", "diagnosticOrb", "Cover Sheet Test Orb", False),
     group("placementGroup", "Placement",
           "On the Cover Sheet the portal sits below the clock and widgets and above notifications. It moves, shrinks, collapses to a "
           "small orb or hides when notifications, media controls, the flashlight or the camera need the space."),

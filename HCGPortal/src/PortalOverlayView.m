@@ -257,6 +257,7 @@ static NSString *PortalRecognizerName(UIGestureRecognizer *g) {
     NSArray<PortalMenuItem *> *_mainItems;
     NSArray<PortalMenuItem *> *_items;
     UILabel *_message;
+    UILabel *_testLabel;
     PortalLayout _layout;
     PortalRect _safe;
     NSTimeInterval _lastOutsideEvent;
@@ -393,6 +394,10 @@ static NSString *PortalRecognizerName(UIGestureRecognizer *g) {
         self->_orb.bounds = CGRectMake(0, 0, d, d);
         self->_orb.center = CGPointMake((CGFloat)layout.cx, (CGFloat)layout.cy);
         self->_orb.touchRadius = (CGFloat)layout.hitRadius;
+        if (self->_diagnosticMode) {
+            self->_orb.layer.cornerRadius = d / 2;
+            self->_testLabel.frame = self->_orb.bounds;
+        }
         [self layoutItems];
         [self layoutMessage];
     };
@@ -488,7 +493,54 @@ static NSString *PortalItemsSignature(NSArray<PortalMenuItem *> *items) {
 
 #pragma mark Expand / collapse
 
+- (void)setDiagnosticMode:(BOOL)diagnosticMode {
+    if (diagnosticMode == _diagnosticMode) return;
+    _diagnosticMode = diagnosticMode;
+    if (diagnosticMode) {
+        if (_expanded) [self collapseAnimated:NO];
+        _portalView.paused = YES;
+        _portalView.hidden = YES;
+        if (!_testLabel) {
+            _testLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+            _testLabel.numberOfLines = 3;
+            _testLabel.textAlignment = NSTextAlignmentCenter;
+            _testLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightHeavy];
+            _testLabel.textColor = UIColor.whiteColor;
+            _testLabel.userInteractionEnabled = NO;
+            _testLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        }
+        _testLabel.frame = _orb.bounds;
+        [_orb addSubview:_testLabel];
+        _orb.backgroundColor = [UIColor colorWithRed:0.93 green:0.1 blue:0.55 alpha:0.95];
+        _orb.layer.borderColor = UIColor.whiteColor.CGColor;
+        _orb.layer.borderWidth = 4;
+        _orb.layer.cornerRadius = _orb.bounds.size.width / 2;
+        _orb.accessibilityLabel = @"HCG Portal test orb";
+        [self updateTestLabel];
+    } else {
+        [_testLabel removeFromSuperview];
+        _orb.backgroundColor = UIColor.clearColor;
+        _orb.layer.borderWidth = 0;
+        _portalView.hidden = NO;
+        _orb.accessibilityLabel = @"HCG Portal";
+    }
+}
+
+- (void)updateTestLabel {
+    _testLabel.text = [NSString stringWithFormat:@"PORTAL\nTEST\ntaps: %ld", (long)_diagnosticTaps];
+}
+
 - (void)orbTapped {
+    if (_diagnosticMode) {
+        _diagnosticTaps++;
+        [self updateTestLabel];
+        _orb.transform = CGAffineTransformMakeScale(0.9, 0.9);
+        [UIView animateWithDuration:0.2 animations:^{
+            self->_orb.transform = CGAffineTransformIdentity;
+        }];
+        if ([self.delegate respondsToSelector:@selector(portalOverlayDiagnosticTap:)]) [self.delegate portalOverlayDiagnosticTap:self];
+        return;
+    }
     if (!_expanded) {
         [self expand];
     } else if ([_ringName isEqualToString:@"apps"]) {
@@ -502,7 +554,7 @@ static NSString *PortalItemsSignature(NSArray<PortalMenuItem *> *items) {
 }
 
 - (void)expand {
-    if (_expanded || _layout.mode == PORTAL_LAYOUT_HIDDEN) return;
+    if (_diagnosticMode || _expanded || _layout.mode == PORTAL_LAYOUT_HIDDEN) return;
     if ([self.delegate respondsToSelector:@selector(portalOverlayWillExpand:)]) [self.delegate portalOverlayWillExpand:self];
     _expanded = YES;
     _ringName = @"main";

@@ -33,6 +33,8 @@ typedef NSString *_Nullable (*PortalHookInstaller)(void);
 void PortalControllerBootstrap(PortalHookInstaller _Nullable installHooks);
 /// Tweak.m reports which hooks it installed ("viewWillAppear:, …" or the reason none were).
 void PortalControllerNoteHooks(NSString *summary);
+/// How MSHookMessageEx was found (or the paths tried); shown in Settings › Rendering Diagnostics.
+void PortalControllerNoteHookRoute(NSString *_Nullable route);
 
 // From the hooks, after the original method.
 void PortalControllerCoverSheetWillAppear(id coverSheet);

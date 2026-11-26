@@ -8,8 +8,12 @@
 //  if either slice gains a Substrate load command again.
 //
 //  The injector's hook API (MSHookMessageEx, provided by ElleKit/Substrate) is
-//  looked up with dlsym ONLY when Portal is enabled. If it is missing, Portal
-//  stays inactive and Settings shows why; turning Enable off and on retries.
+//  looked up ONLY when Portal is enabled: first among the images already
+//  loaded in SpringBoard, then (0.1.0~beta5) in the injector's own library at
+//  its known rootless paths (ElleKit's libellekit / libsubstrate). dlsym on
+//  already-loaded images alone found it only if another tweak happened to link
+//  Substrate. If it is still missing, Portal stays inactive and Settings shows
+//  why and which paths were tried; turning Enable off and on retries.
 //
 //  Three hooks on CSCoverSheetViewController tell Portal when the Lock Screen
 //  appears, disappears and lays out. Each calls the ORIGINAL method first and
@@ -66,11 +70,43 @@ void PortalPreviewSetHookAPI(PortalHookMessageFunction function) {
 }
 #endif
 
-static PortalHookMessageFunction PortalResolveHookAPI(void) {
+static PortalHookMessageFunction PortalResolveHookAPI(NSString **route) {
 #ifdef PORTAL_PREVIEW_HOST
+    if (route) *route = gPreviewHookAPI ? @"preview stand-in" : @"preview: none";
     return gPreviewHookAPI;
 #else
-    return (PortalHookMessageFunction)dlsym(RTLD_DEFAULT, "MSHookMessageEx");
+    PortalHookMessageFunction f = (PortalHookMessageFunction)dlsym(RTLD_DEFAULT, "MSHookMessageEx");
+    if (f) {
+        Dl_info info;
+        if (route) *route = dladdr((const void *)f, &info) && info.dli_fname
+                                ? [NSString stringWithFormat:@"already loaded (%s)", info.dli_fname]
+                                : @"already loaded";
+        return f;
+    }
+    // The injector's own library, where rootless jailbreaks install it. Loading it again is a
+    // no-op if it is already mapped; it is only ever loaded while Portal is being enabled.
+    static const char *const candidates[] = {
+        "/var/jb/usr/lib/libellekit.dylib",
+        "/var/jb/usr/lib/libsubstrate.dylib",
+        "/var/jb/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
+        "/usr/lib/libsubstrate.dylib",
+    };
+    NSMutableArray *tried = [NSMutableArray array];
+    for (size_t i = 0; i < sizeof candidates / sizeof candidates[0]; i++) {
+        void *handle = dlopen(candidates[i], RTLD_NOW | RTLD_GLOBAL);
+        if (!handle) {
+            [tried addObject:[NSString stringWithFormat:@"%s (not loadable)", candidates[i]]];
+            continue;
+        }
+        f = (PortalHookMessageFunction)dlsym(handle, "MSHookMessageEx");
+        if (f) {
+            if (route) *route = [NSString stringWithFormat:@"loaded from %s", candidates[i]];
+            return f;
+        }
+        [tried addObject:[NSString stringWithFormat:@"%s (no MSHookMessageEx)", candidates[i]]];
+    }
+    if (route) *route = [NSString stringWithFormat:@"not found: %@", [tried componentsJoinedByString:@"; "]];
+    return NULL;
 #endif
 }
 
@@ -86,8 +122,12 @@ static NSString *PortalInstallHooks(void) {
 
     // Resolve the injector's hook API at enable time. Loading this dylib and
     // running its disabled path must work without a Substrate load command.
-    PortalHookMessageFunction hook = PortalResolveHookAPI();
-    if (!hook) return @"The injector's Substrate hook API (MSHookMessageEx) is unavailable in SpringBoard.";
+    NSString *route = nil;
+    PortalHookMessageFunction hook = PortalResolveHookAPI(&route);
+    PortalControllerNoteHookRoute(route);
+    if (!hook)
+        return [NSString stringWithFormat:@"The injector's Substrate hook API (MSHookMessageEx) is unavailable in SpringBoard (%@).",
+                                          route ?: @"not found"];
 
     gCoverSheetClass = coverSheet;
     hook(coverSheet, willAppear, (IMP)PortalWillAppear, &originalWillAppear);

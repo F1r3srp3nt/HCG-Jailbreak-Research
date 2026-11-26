@@ -54,6 +54,7 @@ extern NSString *const PortalKeyUnlockAnimation;   // BOOL, default YES
 extern NSString *const PortalKeyLowPower;          // "static" | "economy" | "hide"
 extern NSString *const PortalKeyApps;              // array of {id, name} dictionaries, at most 6
 extern NSString *const PortalKeyDiagnosticLogging; // BOOL
+extern NSString *const PortalKeyDiagnosticOrb;     // BOOL, default NO: a minimal static test orb instead of the full portal
 
 // Status keys (PortalStatusDomain, one dictionary)
 extern NSString *const PortalStatusKeyState;
@@ -77,6 +78,8 @@ extern NSString *const PortalStatusKeyTimestamp;
 extern NSString *const PortalStatusKeyUnstableLaunches;
 extern NSString *const PortalStatusKeyPreviousSession; // last step the previous SpringBoard launch recorded
 extern NSString *const PortalStatusKeyPhase;           // last step this launch recorded
+extern NSString *const PortalStatusKeyRender;          // 0.1.0~beta5: rendering evidence (dictionary of strings)
+extern NSString *const PortalStatusKeyJournal;         // 0.1.0~beta5: bounded event history (array of strings)
 
 // Engine states
 extern NSString *const PortalEngineStateDisabled;     // "disabled"
@@ -105,6 +108,7 @@ extern NSString *const PortalEngineStateFault;        // "fault"
 @property (nonatomic, readonly) int lowPowerPolicy;
 @property (nonatomic, readonly, copy) NSArray<PortalAppShortcut *> *apps;
 @property (nonatomic, readonly) BOOL diagnosticLogging;
+@property (nonatomic, readonly) BOOL diagnosticOrb;
 + (PortalSettings *)settingsWithDictionary:(NSDictionary *)dictionary;
 @end
 

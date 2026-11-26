@@ -41,7 +41,7 @@ static BOOL Spin(NSTimeInterval timeout, BOOL (^done)(void)) {
 
 @interface Recorder : NSObject <PortalOverlayDelegate>
 @property (nonatomic, strong) NSMutableArray<PortalMenuItem *> *selected;
-@property (nonatomic) int expanded, collapsed;
+@property (nonatomic) int expanded, collapsed, diagnosticTaps;
 @end
 @implementation Recorder
 - (instancetype)init {
@@ -56,6 +56,9 @@ static BOOL Spin(NSTimeInterval timeout, BOOL (^done)(void)) {
 }
 - (void)portalOverlayDidCollapse:(PortalOverlayView *)overlay {
     _collapsed++;
+}
+- (void)portalOverlayDiagnosticTap:(PortalOverlayView *)overlay {
+    _diagnosticTaps++;
 }
 @end
 
@@ -232,6 +235,20 @@ static void TestOverlay(void) {
     Check([o.visibleMessage isEqualToString:@"Not connected."], @"messages are shown");
     Check([o portalHitTest:CGPointMake(207, CGRectGetMaxY(o.orbFrame) + 20) touch:YES timestamp:91] == nil,
           @"the message line never takes a touch");
+
+    // 0.1.0~beta5: the Cover Sheet test orb.
+    [o expand];
+    o.diagnosticMode = YES;
+    Check(!o.expanded && o.portalView.hidden && o.portalView.isPaused, @"test orb: menu closed, animated renderer hidden and paused");
+    int expansions = r.expanded;
+    UIView *testOrb = [o portalHitTest:CGPointMake(207, 390) touch:YES timestamp:100];
+    Check([testOrb isKindOfClass:[UIControl class]], @"test orb: takes a touch at its centre");
+    Fire((UIControl *)testOrb);
+    Fire((UIControl *)testOrb);
+    Check(o.diagnosticTaps == 2 && r.diagnosticTaps == 2 && !o.expanded && r.expanded == expansions,
+          @"test orb: taps counted and reported, the menu never opens");
+    o.diagnosticMode = NO;
+    Check(!o.portalView.hidden, @"test orb off: the portal renderer is back");
 }
 
 static void TestLauncherGate(void) {

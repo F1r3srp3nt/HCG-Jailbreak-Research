@@ -33,9 +33,12 @@
 #import "PortalController.h"
 
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 
+#include <dlfcn.h>
 #include <notify.h>
+#include <unistd.h>
 
 #import "PortalCompanions.h"
 #import "PortalCore.h"
@@ -78,7 +81,32 @@ static NSString *const kOverlayIdentifier = @"com.hakmicapitalgroup.portal.overl
 
 @interface PortalController : NSObject <PortalOverlayDelegate>
 + (instancetype)shared;
+- (void)journal:(NSString *)format, ... NS_FORMAT_FUNCTION(1, 2);
 @end
+
+// MobileKeyBag's device lock state, read only (0.1.0~beta5). Resolved from the already-loaded framework;
+// nothing is loaded for it. -1 when unavailable.
+typedef int (*PortalMKBLockStateFunction)(CFDictionaryRef options);
+static long PortalReadMobileKeyBagState(void) {
+#ifdef PORTAL_PREVIEW_HOST
+    return -1; // the Simulator's state says nothing about a device
+#else
+    static PortalMKBLockStateFunction f;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        f = (PortalMKBLockStateFunction)dlsym(RTLD_DEFAULT, "MKBGetDeviceLockState");
+        if (!f) {
+            void *h = dlopen("/System/Library/PrivateFrameworks/MobileKeyBag.framework/MobileKeyBag", RTLD_NOW | RTLD_NOLOAD);
+            if (h) f = (PortalMKBLockStateFunction)dlsym(h, "MKBGetDeviceLockState");
+        }
+    });
+    return f ? (long)f(NULL) : -1;
+#endif
+}
+
+static NSString *PortalRectString(CGRect r) {
+    return [NSString stringWithFormat:@"(%.0f, %.0f, %.0f x %.0f)", r.origin.x, r.origin.y, r.size.width, r.size.height];
+}
 
 @implementation PortalController {
     PortalHookInstaller _hookInstaller;
@@ -128,6 +156,22 @@ static NSString *const kOverlayIdentifier = @"com.hakmicapitalgroup.portal.overl
 
     int _previewReduceMotion, _previewLowPower; // -1 = use the system
     int _previewProtectedData;                  // -1 = use the system
+
+    // 0.1.0~beta5 rendering evidence (Settings › HCG Portal › Rendering Diagnostics).
+    NSString *_hookRoute;
+    NSMutableDictionary<NSString *, NSNumber *> *_hookCalls;
+    NSMutableDictionary<NSString *, NSString *> *_hookLast;
+    NSMutableArray<NSString *> *_journal;
+    NSUInteger _overlaysCreated;
+    NSString *_dataProtectionRaw;
+    NSString *_coverSheetRaw;
+    NSString *_lastAttempt;
+    NSString *_lastPresented;
+    NSString *_refusal;
+    NSString *_lastHostProblem;
+    NSDate *_bootstrappedAt;
+    CFTimeInterval _grantedAt;
+    BOOL _coverSheetVisibleAtGrant;
 }
 
 + (instancetype)shared {
@@ -156,8 +200,42 @@ static NSString *const kOverlayIdentifier = @"com.hakmicapitalgroup.portal.overl
         _accessDecision = PORTAL_ACCESS_UNVERIFIED;
         _accessDetail = @"not checked (Portal inactive)";
         _visibility = PORTAL_VIS_DISABLED;
+        _hookCalls = [NSMutableDictionary dictionary];
+        _hookLast = [NSMutableDictionary dictionary];
+        _journal = [NSMutableArray array];
+        _hookRoute = @"not looked up (Portal not enabled since this respring)";
+        _lastAttempt = @"none";
+        _lastPresented = @"never (this SpringBoard launch)";
+        _refusal = @"";
     }
     return self;
+}
+
+static NSString *PortalClock(NSDate *date) {
+    static NSDateFormatter *f;
+    if (!f) {
+        f = [[NSDateFormatter alloc] init];
+        f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        f.dateFormat = @"HH:mm:ss.SSS";
+    }
+    return [f stringFromDate:date ?: [NSDate date]];
+}
+
+/// A bounded, timestamped event history for Settings (last 80 events of this SpringBoard launch).
+- (void)journal:(NSString *)format, ... {
+    va_list args;
+    va_start(args, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    [_journal addObject:[NSString stringWithFormat:@"%@ %@", PortalClock(nil), message]];
+    while (_journal.count > 80) [_journal removeObjectAtIndex:0];
+    PortalLogInfo("%{public}@", message);
+    [self scheduleStatus];
+}
+
+- (void)countHook:(NSString *)name {
+    _hookCalls[name] = @(_hookCalls[name].integerValue + 1);
+    _hookLast[name] = PortalClock(nil);
 }
 
 - (void)count:(NSString *)name {
@@ -180,6 +258,9 @@ static void PortalStatusRequested(CFNotificationCenterRef c, void *o, CFStringRe
 
 - (void)bootstrapWithHookInstaller:(PortalHookInstaller)installer {
     _hookInstaller = installer;
+    _bootstrappedAt = [NSDate date];
+    [self journal:@"loaded into %@ (pid %d), HCG Portal %s build %s", [NSProcessInfo processInfo].processName,
+                  getpid(), PORTAL_VERSION, PORTAL_BUILD_ID];
     CFNotificationCenterRef darwin = CFNotificationCenterGetDarwinNotifyCenter();
     CFNotificationCenterAddObserver(darwin, NULL, PortalStatusRequested,
                                     (__bridge CFStringRef)PortalStatusRequestNotification, NULL,
@@ -248,6 +329,7 @@ static void PortalStatusRequested(CFNotificationCenterRef c, void *o, CFStringRe
 
 - (void)block:(NSString *)state detail:(NSString *)detail {
     _blocked = YES;
+    [self journal:@"blocked (%@): %@", state, detail];
     [self setState:state detail:detail];
     [self writeStatusNow];
 }
@@ -255,6 +337,8 @@ static void PortalStatusRequested(CFNotificationCenterRef c, void *o, CFStringRe
 - (void)springBoardLaunched {
     if (_launched) return;
     _launched = YES;
+    [self journal:@"SpringBoard finished launching; Enable is %@%@", _settings.enabled ? @"on" : @"off",
+                  _settings.diagnosticOrb ? @", Cover Sheet test orb on" : @""];
     [self apply];
 }
 
@@ -284,7 +368,9 @@ static void PortalStatusRequested(CFNotificationCenterRef c, void *o, CFStringRe
     @try {
         if (_settings.enabled && !_faulted) {
             if ([self activate]) [self setState:PortalEngineStateActive detail:@""];
+            [self journal:@"apply: enabled (%@), state %@", _settings.diagnosticOrb ? @"test orb" : @"full portal", _state];
         } else {
+            if (_active) [self journal:@"apply: disabled"];
             [self deactivate];
             if (!_faulted) [self setState:PortalEngineStateDisabled detail:@""];
         }
@@ -297,6 +383,7 @@ static void PortalStatusRequested(CFNotificationCenterRef c, void *o, CFStringRe
 
 - (void)fault:(NSString *)reason {
     PortalLogError("fault: %{public}@", reason);
+    [self journal:@"FAULT: %@", reason];
     _faulted = YES;
     @try {
         [self deactivate];
@@ -315,6 +402,7 @@ static void PortalStatusRequested(CFNotificationCenterRef c, void *o, CFStringRe
         [self breadcrumb:@"installing hooks"];
         NSString *failure = _hookInstaller();
         [self breadcrumb:failure ? @"hooks unavailable" : @"hooks installed"];
+        [self journal:@"hooks: %@ (route: %@)", failure ?: @"installed", _hookRoute];
         if (failure) {
             // Nothing was hooked or attached: SpringBoard and the Lock Screen are untouched.
             [self noteHooks:[NSString stringWithFormat:@"none: %@", failure]];
@@ -474,12 +562,21 @@ static int PortalSignal(BOOL known, BOOL value) {
 - (PortalAccessInput)readAccessInput:(NSString **)detail {
     PortalAccessInput in;
     NSMutableArray<NSString *> *notes = [NSMutableArray array];
-    BOOL protectedData = [UIApplication sharedApplication].isProtectedDataAvailable;
+    // Data protection: MobileKeyBag's device lock state where it can be read (read only), otherwise
+    // -[UIApplication isProtectedDataAvailable]. Both raw values are reported.
+    BOOL uiProtectedData = [UIApplication sharedApplication].isProtectedDataAvailable;
+    long mkb = PortalReadMobileKeyBagState();
+    int dataProtection = mkb >= 0 ? portal_keybag_signal(mkb) : (uiProtectedData ? PORTAL_SIGNAL_YES : PORTAL_SIGNAL_NO);
 #ifdef PORTAL_PREVIEW_HOST
-    if (_previewProtectedData >= 0) protectedData = _previewProtectedData != 0;
+    if (_previewProtectedData >= 0) dataProtection = _previewProtectedData != 0 ? PORTAL_SIGNAL_YES : PORTAL_SIGNAL_NO;
 #endif
-    in.protectedDataAvailable = protectedData ? PORTAL_SIGNAL_YES : PORTAL_SIGNAL_NO;
-    if (!protectedData) [notes addObject:@"protected data unavailable (locked, or not unlocked since restart)"];
+    _dataProtectionRaw = [NSString stringWithFormat:@"MKBGetDeviceLockState %@; isProtectedDataAvailable %@; decided by %@",
+                                                    mkb >= 0 ? [NSString stringWithFormat:@"%ld", mkb] : @"unavailable",
+                                                    uiProtectedData ? @"YES" : @"NO", mkb >= 0 ? @"MobileKeyBag" : @"UIApplication"];
+    in.protectedDataAvailable = dataProtection;
+    if (dataProtection == PORTAL_SIGNAL_NO) [notes addObject:@"protected data unavailable (locked, or not unlocked since restart)"];
+    else if (dataProtection == PORTAL_SIGNAL_UNKNOWN)
+        [notes addObject:[NSString stringWithFormat:@"data protection state %ld not recognised", mkb]];
 
     uint64_t state = 0;
     BOOL readable = PortalReadNotifyState(_lockToken, &state);
@@ -525,7 +622,11 @@ static int PortalSignal(BOOL known, BOOL value) {
     _accessDecision = decision;
     _accessDetail = detail;
     if (revoked) [self accessRevoked:trigger ?: @"update"];
+    if (wasGranted != _access.granted)
+        [self journal:@"access %s (%@): %@ [%@]", portal_access_name(decision), trigger ?: @"update", detail, _dataProtectionRaw];
     if (!wasGranted && _access.granted) {
+        _grantedAt = CACurrentMediaTime();
+        _coverSheetVisibleAtGrant = [self coverSheetVisible];
         [self count:@"accessGrants"];
         _flourishPending = YES;
         _probeValid = NO;
@@ -540,6 +641,7 @@ static int PortalSignal(BOOL known, BOOL value) {
 
 - (void)accessRevoked:(NSString *)trigger {
     [self count:@"accessRevocations"];
+    [self journal:@"access revoked (%@): portal removed%@", trigger, _pending.awaiting ? @", pending action discarded" : @""];
     _flourishPending = NO;
     if (_overlay.expanded) [_overlay collapseAnimated:NO];
     [self detachOverlay];
@@ -583,17 +685,37 @@ static int PortalSignal(BOOL known, BOOL value) {
 }
 
 - (BOOL)coverSheetVisible {
+    // 0.1.0~beta5: -isVisible (then -isPresented), the interfaces other HCG tweaks rely on.
+    // 0.1.0~beta4 used -isVisibleAndNotDisappearing only, never observed on a device; it is now
+    // only reported. The flash during the post-unlock dismissal is avoided by a settle delay in -update.
     Class cls = NSClassFromString(@"SBCoverSheetPresentationManager");
-    if ([cls respondsToSelector:@selector(sharedInstance)]) {
-        id m = [cls sharedInstance];
-        // Not while it is sliding away (right after an unlock): Portal would flash during the dismissal.
-        if ([m respondsToSelector:@selector(isVisibleAndNotDisappearing)]) return [m isVisibleAndNotDisappearing];
-        if ([m respondsToSelector:@selector(isVisible)]) return [m isVisible];
-        if ([m respondsToSelector:@selector(isPresented)]) return [m isPresented];
-    }
-    if (_coverSheetVisibleByHook) return YES;
+    id m = [cls respondsToSelector:@selector(sharedInstance)] ? [cls sharedInstance] : nil;
+    NSString *(^yn)(SEL) = ^NSString *(SEL sel) {
+        if (![m respondsToSelector:sel]) return @"n/a";
+        return ((BOOL(*)(id, SEL))objc_msgSend)(m, sel) ? @"YES" : @"NO";
+    };
     UIViewController *cs = [self currentCoverSheet];
-    return cs.isViewLoaded && cs.view.window && !cs.view.window.hidden;
+    BOOL windowShown = cs.isViewLoaded && cs.view.window && !cs.view.window.hidden;
+    BOOL visible;
+    NSString *source;
+    if ([m respondsToSelector:@selector(isVisible)]) {
+        visible = [m isVisible];
+        source = @"isVisible";
+    } else if ([m respondsToSelector:@selector(isPresented)]) {
+        visible = [m isPresented];
+        source = @"isPresented";
+    } else if (_coverSheetVisibleByHook) {
+        visible = YES;
+        source = @"viewWillAppear: hook";
+    } else {
+        visible = windowShown;
+        source = @"its window";
+    }
+    _coverSheetRaw = [NSString stringWithFormat:@"isVisible %@, isPresented %@, isVisibleAndNotDisappearing %@, hook %@, window %@ -> %@ (by %@)",
+                                                yn(@selector(isVisible)), yn(@selector(isPresented)),
+                                                yn(@selector(isVisibleAndNotDisappearing)), _coverSheetVisibleByHook ? @"appeared" : @"gone",
+                                                windowShown ? @"shown" : @"hidden", visible ? @"visible" : @"not visible", source];
+    return visible;
 }
 
 - (void)adoptCoverSheet:(UIViewController *)coverSheet {
@@ -609,10 +731,15 @@ static int PortalSignal(BOOL known, BOOL value) {
     UIView *host = [PortalHost hostViewForCoverSheet:cs reason:&reason];
     if (!host) {
         _hostSummary = reason ?: @"Lock Screen container unavailable";
+        if (![_hostSummary isEqualToString:_lastHostProblem]) [self journal:@"host refused: %@", _hostSummary];
+        _lastHostProblem = _hostSummary;
         [self detachOverlay];
         return nil;
     }
+    _lastHostProblem = nil;
     if (!_overlay) {
+        _overlaysCreated++;
+        [self journal:@"overlay created (#%lu)", (unsigned long)_overlaysCreated];
         _overlay = [[PortalOverlayView alloc] initWithFrame:host.bounds];
         _overlay.accessibilityIdentifier = kOverlayIdentifier;
         _overlay.delegate = self;
@@ -626,6 +753,8 @@ static int PortalSignal(BOOL known, BOOL value) {
         [host addSubview:_overlay];
         _lastRaise = CACurrentMediaTime();
         [self count:@"attaches"];
+        [self journal:@"attached to %@ in %@ (window level %.0f)", reason, NSStringFromClass([host.window class]),
+                      (double)host.window.windowLevel];
         [self breadcrumb:@"on the Lock Screen"];
     } else if (host.subviews.lastObject != _overlay) {
         // Something was added above the portal: raise it, at most once a second, so it
@@ -652,6 +781,7 @@ static int PortalSignal(BOOL known, BOOL value) {
     _overlay.hidden = YES;
     [_overlay removeFromSuperview];
     [self count:@"detaches"];
+    [self journal:@"detached"];
     [self breadcrumb:@"off the Lock Screen"];
 }
 
@@ -662,7 +792,9 @@ static int PortalSignal(BOOL known, BOOL value) {
 }
 
 - (void)coverSheetWillAppear:(id)coverSheet {
+    [self countHook:@"viewWillAppear"];
     if (!_active) return;
+    [self journal:@"Cover Sheet will appear"];
     @try {
         _coverSheetVisibleByHook = YES;
         _attachRetries = 0;
@@ -675,7 +807,9 @@ static int PortalSignal(BOOL known, BOOL value) {
 }
 
 - (void)coverSheetDidDisappear:(id)coverSheet {
+    [self countHook:@"viewDidDisappear"];
     if (!_active) return;
+    [self journal:@"Cover Sheet did disappear"];
     @try {
         _coverSheetVisibleByHook = NO;
         [self detachOverlay];         // whatever SpringBoard's own state says, leave the Cover Sheet now
@@ -686,6 +820,7 @@ static int PortalSignal(BOOL known, BOOL value) {
 }
 
 - (void)coverSheetDidLayout:(id)coverSheet {
+    [self countHook:@"viewDidLayoutSubviews"];
     if (!_active || _visibility == PORTAL_VIS_SCREEN_OFF) return;
     [self scheduleRelayout];
 }
@@ -721,8 +856,16 @@ static int PortalSignal(BOOL known, BOOL value) {
         [self refreshAccess:nil]; // every update re-reads the unlock state first
         BOOL coverSheetVisible = [self coverSheetVisible];
 
+        // Right after an unlock the Lock Screen slides away while iOS already reports unlocked: wait
+        // briefly so the portal never flashes on it. Pulled down later, the Cover Sheet attaches at once.
+        BOOL settling = _access.granted && _coverSheetVisibleAtGrant && CACurrentMediaTime() - _grantedAt < 0.7;
+        if (settling) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [self update];
+            });
+        }
         // Attached only while the Cover Sheet is on screen on an UNLOCKED iPhone; detached otherwise.
-        BOOL eligible = _launched && _screenOn && coverSheetVisible && _access.granted;
+        BOOL eligible = _launched && _screenOn && coverSheetVisible && _access.granted && !settling;
         UIView *host = nil;
         if (eligible) {
             host = [self attachIfPossible];
@@ -739,6 +882,19 @@ static int PortalSignal(BOOL known, BOOL value) {
             PortalLayoutInput input = _measurement.input;
             PortalPlacement placement = _settings.placement;
             _layout = portal_layout(&input, &placement);
+            if (_settings.diagnosticOrb) {
+                // Test orb: a fixed place (centre, 42 % down), never "no room", so attachment and touch can be
+                // checked independently of the layout solver.
+                CGSize size = host.bounds.size;
+                PortalLayout fixed = {PORTAL_LAYOUT_FULL, size.width / 2, size.height * 0.42, 120, 60,
+                                      _layout.anchor, _layout.floor};
+                _layout = fixed;
+            }
+        }
+        _overlay.diagnosticMode = _settings.diagnosticOrb;
+        if (eligible) {
+            _lastAttempt = [NSString stringWithFormat:@"%@ host %@, layout %s %.0f pt", PortalClock(nil), host ? @"found" : @"none",
+                                                      portal_layout_mode_name(_layout.mode), _layout.diameter];
         }
 
         PortalVisibilityInput v;
@@ -752,12 +908,17 @@ static int PortalSignal(BOOL known, BOOL value) {
         v.accessGranted = _access.granted;
         v.opening = _opening;
         v.layoutMode = _layout.mode;
-        v.planDraws = _plan.draw;
+        v.planDraws = _plan.draw || _settings.diagnosticOrb;
         PortalVisibility previous = _visibility;
         _visibility = portal_visibility(&v);
         BOOL visible = _visibility == PORTAL_VIS_VISIBLE;
 
-        if (_overlay.superview) {
+        if (previous != _visibility) {
+            _refusal = [self refusalReason];
+            [self journal:@"visibility %s -> %s%@%@", portal_visibility_name(previous), portal_visibility_name(_visibility),
+                          visible ? @"" : @": ", visible ? @"" : _refusal];
+        }
+        if (_overlay.superview && !_settings.diagnosticOrb) {
             _overlay.animationsAllowed = _plan.animate;
             _overlay.palette = _settings.appearance.palette;
             [_overlay.portalView applyAppearance:_settings.appearance plan:_plan];
@@ -781,6 +942,21 @@ static int PortalSignal(BOOL known, BOOL value) {
             }
             _overlay.hidden = !visible;
             _overlay.portalView.paused = !visible; // hidden or dark: no animation work at all
+        } else if (_overlay.superview) {
+            // Cover Sheet test orb: static, no animation, no menu.
+            _overlay.portalView.paused = YES;
+            if (visible) {
+                PortalLayoutInput input = _measurement.input;
+                [_overlay applyLayout:_layout safe:input.safe animated:NO];
+            }
+            _overlay.hidden = !visible;
+        }
+        if (visible && previous != PORTAL_VIS_VISIBLE && _overlay.superview) {
+            CGRect orb = [_overlay convertRect:_overlay.orbFrame toView:nil];
+            _lastPresented = [NSString stringWithFormat:@"%@ %@, orb %@ in a %@ window", PortalClock(nil),
+                                                        _settings.diagnosticOrb ? @"test orb" : @"full portal", PortalRectString(orb),
+                                                        PortalRectString(_overlay.window.bounds)];
+            [self journal:@"presented: %@", _lastPresented];
         }
         if (visible) {
             if (!_measureTimer) {
@@ -815,6 +991,111 @@ static int PortalSignal(BOOL known, BOOL value) {
         return;
     }
     _updating = NO;
+}
+
+/// Why Portal is not shown, in words, from the current decision.
+- (NSString *)refusalReason {
+    switch (_visibility) {
+        case PORTAL_VIS_VISIBLE: return @"";
+        case PORTAL_VIS_DISABLED: return @"Enable HCG Portal is off";
+        case PORTAL_VIS_KILL_SWITCH: return @"kill switch file present at launch";
+        case PORTAL_VIS_FAULT: return [NSString stringWithFormat:@"fault: %@", _detail ?: @""];
+        case PORTAL_VIS_LOCKED:
+            return [NSString stringWithFormat:@"iPhone not verified unlocked: %s, %@", portal_access_name(_accessDecision), _accessDetail ?: @""];
+        case PORTAL_VIS_NO_HOST: return [NSString stringWithFormat:@"no Cover Sheet container: %@", _hostSummary ?: @""];
+        case PORTAL_VIS_SCREEN_OFF: return @"screen off";
+        case PORTAL_VIS_NOT_COVER_SHEET:
+            return [NSString stringWithFormat:@"Cover Sheet not on screen (%@). Pull it down from the top after unlocking.", _coverSheetRaw ?: @"?"];
+        case PORTAL_VIS_OPENING: return @"opening a destination";
+        case PORTAL_VIS_NO_ROOM:
+            return [NSString stringWithFormat:@"no room between the clock and the obstacles (%@); the Cover Sheet test orb ignores this",
+                                              _measurement.obstacleSummary ?: @"?"];
+        case PORTAL_VIS_LOW_POWER_HIDDEN: return @"Low Power Mode is set to hide the portal";
+    }
+    return [NSString stringWithFormat:@"%s", portal_visibility_name(_visibility)];
+}
+
+/// Evidence for every stage of rendering, read from the live objects. Only while Portal is active
+/// (SpringBoard's singletons are never touched otherwise).
+- (NSDictionary<NSString *, NSString *> *)renderEvidence {
+    NSMutableDictionary<NSString *, NSString *> *e = [NSMutableDictionary dictionary];
+    NSProcessInfo *pi = [NSProcessInfo processInfo];
+    e[@"process"] = [NSString stringWithFormat:@"%@ pid %d (%@), Portal loaded at %@", pi.processName, getpid(),
+                                               [NSBundle mainBundle].bundleIdentifier ?: @"?", _bootstrappedAt ? PortalClock(_bootstrappedAt) : @"?"];
+    e[@"tweak"] = [NSString stringWithFormat:@"%s (build %s)", PORTAL_VERSION, PORTAL_BUILD_ID];
+    e[@"hookRoute"] = _hookRoute ?: @"";
+    NSMutableArray *calls = [NSMutableArray array];
+    for (NSString *k in @[ @"viewWillAppear", @"viewDidDisappear", @"viewDidLayoutSubviews" ])
+        [calls addObject:[NSString stringWithFormat:@"%@ %ld%@", k, (long)_hookCalls[k].integerValue,
+                                                    _hookLast[k] ? [NSString stringWithFormat:@" (last %@)", _hookLast[k]] : @""]];
+    e[@"hookCalls"] = [calls componentsJoinedByString:@", "];
+    e[@"mode"] = _settings.diagnosticOrb ? @"Cover Sheet test orb (static, no menu)" : @"full portal";
+    e[@"lastAttempt"] = _lastAttempt ?: @"none";
+    e[@"lastPresented"] = _lastPresented ?: @"never";
+    e[@"refusal"] = _visibility == PORTAL_VIS_VISIBLE ? @"none (shown)" : [self refusalReason];
+    e[@"overlays"] = [NSString stringWithFormat:@"created %lu, attached %@, attaches %ld, detaches %ld", (unsigned long)_overlaysCreated,
+                                                _overlay.superview ? @"YES" : @"NO", (long)_counters[@"attaches"].integerValue,
+                                                (long)_counters[@"detaches"].integerValue];
+    if (!(_active && _launched)) {
+        e[@"note"] = @"Portal inactive: SpringBoard's Lock Screen objects are not consulted.";
+        return e;
+    }
+    [self coverSheetVisible]; // refreshes the raw presentation flags
+    e[@"dataProtection"] = _dataProtectionRaw ?: @"not read yet";
+    e[@"coverSheet"] = _coverSheetRaw ?: @"not read yet";
+    UIView *host = _overlay.superview;
+    if (host) {
+        UIWindow *w = host.window;
+        NSString *scene = @"none";
+        if (w.windowScene) {
+            UISceneActivationState st = w.windowScene.activationState;
+            scene = st == UISceneActivationStateForegroundActive ? @"foreground active"
+                    : st == UISceneActivationStateForegroundInactive ? @"foreground inactive"
+                    : st == UISceneActivationStateBackground ? @"background" : @"unattached";
+        }
+        e[@"window"] = [NSString stringWithFormat:@"%@ level %.0f, %@, key %@, scene %@, bounds %@", NSStringFromClass([w class]),
+                                                  (double)w.windowLevel, w.hidden ? @"HIDDEN" : @"shown", w.isKeyWindow ? @"YES" : @"no",
+                                                  scene, PortalRectString(w.bounds)];
+        e[@"host"] = [NSString stringWithFormat:@"%@ frame in window %@", NSStringFromClass([host class]),
+                                                PortalRectString([host convertRect:host.bounds toView:nil])];
+        CGRect orb = [_overlay convertRect:_overlay.orbFrame toView:nil];
+        BOOL onScreen = w && CGRectIntersectsRect(orb, w.bounds);
+        e[@"frames"] = [NSString stringWithFormat:@"overlay %@ in host; orb %@ in window; on screen %@", PortalRectString(_overlay.frame),
+                                                  PortalRectString(orb), onScreen ? @"YES" : @"NO"];
+        // Anything between the orb and the window that hides, fades or clips it.
+        NSMutableArray *problems = [NSMutableArray array];
+        for (UIView *v = _overlay; v; v = v.superview) {
+            if (v.hidden) [problems addObject:[NSString stringWithFormat:@"%@ hidden", NSStringFromClass([v class])]];
+            if (v.alpha < 0.98) [problems addObject:[NSString stringWithFormat:@"%@ alpha %.2f", NSStringFromClass([v class]), v.alpha]];
+            if (v.clipsToBounds && v != _overlay) {
+                CGRect clip = [v convertRect:v.bounds toView:nil];
+                if (!CGRectContainsRect(clip, orb))
+                    [problems addObject:[NSString stringWithFormat:@"%@ clips the orb to %@", NSStringFromClass([v class]), PortalRectString(clip)]];
+            }
+            if (v.layer.mask) [problems addObject:[NSString stringWithFormat:@"%@ has a mask", NSStringFromClass([v class])]];
+        }
+        e[@"visibility"] = [NSString stringWithFormat:@"overlay %@ alpha %.2f; orb %@; %@", _overlay.hidden ? @"HIDDEN" : @"shown",
+                                                      _overlay.alpha, _overlay.layout.mode == PORTAL_LAYOUT_HIDDEN ? @"hidden by layout" : @"laid out",
+                                                      problems.count ? [problems componentsJoinedByString:@"; "] : @"no ancestor hides, fades or clips it"];
+        // What a finger at the orb's centre would reach.
+        CGPoint centre = CGPointMake(CGRectGetMidX(orb), CGRectGetMidY(orb));
+        UIView *hit = onScreen ? [w hitTest:centre withEvent:nil] : nil;
+        BOOL reaches = NO;
+        for (UIView *v = hit; v; v = v.superview)
+            if (v == _overlay) reaches = YES;
+        NSMutableArray *chain = [NSMutableArray array];
+        for (UIView *v = hit; v && chain.count < 6; v = v.superview) [chain addObject:NSStringFromClass([v class])];
+        e[@"hitTest"] = [NSString stringWithFormat:@"a touch at the orb's centre reaches %@ (%@)", reaches ? @"PORTAL" : @"something else",
+                                                   chain.count ? [chain componentsJoinedByString:@" < "] : @"nothing"];
+        PortalView *pv = _overlay.portalView;
+        e[@"animation"] = [NSString stringWithFormat:@"%@, %ld running animations, particles %@, menu %@", pv.isPaused ? @"paused" : @"running",
+                                                     (long)pv.runningAnimationCount, pv.emitterActive ? @"on" : @"off",
+                                                     _overlay.expanded ? @"open" : @"closed"];
+        if (_settings.diagnosticOrb) e[@"testOrb"] = [NSString stringWithFormat:@"%ld taps", (long)_overlay.diagnosticTaps];
+    } else {
+        e[@"host"] = _hostSummary ?: @"none";
+    }
+    return e;
 }
 
 #pragma mark - Destinations
@@ -898,13 +1179,20 @@ static NSString *PortalStatusText(PortalAvailability a) {
     [overlay setMainItems:[self mainItems]];
 }
 
+- (void)portalOverlayDiagnosticTap:(PortalOverlayView *)overlay {
+    [self count:@"testOrbTaps"];
+    [self journal:@"test orb tapped (%ld)", (long)overlay.diagnosticTaps];
+}
+
 - (void)portalOverlayDidExpand:(PortalOverlayView *)overlay {
     [self count:@"expansions"];
+    [self journal:@"menu opened"];
     [PortalCompanions postLightingEvent:@"expanded" palette:_settings.appearance.palette intensity:_settings.appearance.intensity];
 }
 
 - (void)portalOverlayDidCollapse:(PortalOverlayView *)overlay {
     [self count:@"collapses"];
+    if (overlay.superview) [self journal:@"menu closed"];
     [PortalCompanions postLightingEvent:@"collapsed" palette:_settings.appearance.palette intensity:_settings.appearance.intensity];
 }
 
@@ -917,6 +1205,8 @@ static NSString *PortalStatusText(PortalAvailability a) {
 }
 
 - (void)select:(PortalMenuItem *)item {
+    [self journal:@"selected %s%@", portal_destination_id(item.destination),
+                  item.item >= 0 ? [NSString stringWithFormat:@" %d", item.item + 1] : @""];
     // Action boundary 1: iOS must report the device unlocked right now. If not, the overlay is
     // already gone (refreshAccess revoked it) and nothing happens.
     if (![self refreshAccess:@"selection"]) {
@@ -1073,6 +1363,7 @@ static NSString *PortalStatusText(PortalAvailability a) {
 
 - (void)noteAction:(NSString *)action {
     _lastAction = action;
+    [self journal:@"%@", action];
     PortalLogInfo("%{public}@", action);
     [self scheduleStatus];
 }
@@ -1116,6 +1407,8 @@ static NSString *PortalStatusText(PortalAvailability a) {
         PortalStatusKeyScene : scene,
         PortalStatusKeyAccess : [NSString stringWithFormat:@"%s: %@", portal_access_name(_accessDecision), _accessDetail ?: @""],
         PortalStatusKeyTouch : touch,
+        PortalStatusKeyRender : [self renderEvidence],
+        PortalStatusKeyJournal : [_journal copy],
         PortalStatusKeyLauncher : _launcher.route ?: @"not checked",
         PortalStatusKeyCompanions : [PortalCompanions summaryIncludingRuntime:live],
         PortalStatusKeyLastAction : _lastAction ?: @"none",
@@ -1163,6 +1456,10 @@ static NSString *PortalStatusText(PortalAvailability a) {
     _hooksSummary = [summary copy];
 }
 
+- (void)noteHookRoute:(NSString *)route {
+    _hookRoute = [route copy];
+}
+
 #ifdef PORTAL_PREVIEW_HOST
 - (PortalOverlayView *)previewOverlay {
     return _overlay;
@@ -1200,6 +1497,10 @@ void PortalControllerBootstrap(PortalHookInstaller installHooks) {
 
 void PortalControllerNoteHooks(NSString *summary) {
     [[PortalController shared] noteHooks:summary];
+}
+
+void PortalControllerNoteHookRoute(NSString *route) {
+    [[PortalController shared] noteHookRoute:route];
 }
 
 void PortalControllerCoverSheetWillAppear(id coverSheet) {

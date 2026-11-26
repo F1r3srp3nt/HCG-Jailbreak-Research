@@ -359,6 +359,19 @@ PortalAccess portal_access(const PortalAccessInput *in) {
     return PORTAL_ACCESS_GRANTED;
 }
 
+int portal_keybag_signal(long state) {
+    switch (state) {
+        case 0: // unlocked
+        case 3: // no passcode set
+            return PORTAL_SIGNAL_YES;
+        case 1: // locked
+        case 2: // locking (grace period ending)
+            return PORTAL_SIGNAL_NO;
+        default:
+            return PORTAL_SIGNAL_UNKNOWN;
+    }
+}
+
 const char *portal_access_name(int access) {
     switch (access) {
         case PORTAL_ACCESS_GRANTED: return "unlocked";

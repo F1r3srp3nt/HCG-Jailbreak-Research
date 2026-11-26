@@ -21,7 +21,11 @@ HCGPortalPrefs_FILES = \
 	PortalAppsController.m \
 	PortalPreviewView.m \
 	PortalTheme.m \
+	PortalDiagnosticsReport.m \
+	PortalDiagnosticsController.m \
+	PortalVisualTestController.m \
 	../src/PortalPreferences.m \
+	../src/PortalOverlayView.m \
 	../src/PortalCompanions.m \
 	../src/PortalView.m \
 	../src/PortalCore.c

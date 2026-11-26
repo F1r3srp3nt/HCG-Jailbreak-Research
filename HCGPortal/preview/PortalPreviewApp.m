@@ -38,6 +38,8 @@
 
 #import "PortalCompanions.h"
 #import "PortalController.h"
+#import "PortalDiagnosticsController.h"
+#import "PortalVisualTestController.h"
 #import "PortalCore.h"
 #import "PortalLauncher.h"
 #import "PortalOverlayView.h"
@@ -66,6 +68,16 @@ static void Say(NSString *format, ...) {
 static void Check(BOOL ok, NSString *what) {
     if (!ok) gFailures++;
     Say(@"PORTAL-PREVIEW-CHECK %@ %@", ok ? @"PASS" : @"FAIL", what);
+}
+
+static NSDictionary *RenderEvidence(void) {
+    id r = PortalControllerPreviewStatus()[PortalStatusKeyRender];
+    return [r isKindOfClass:[NSDictionary class]] ? r : @{};
+}
+
+static NSString *JournalText(void) {
+    id j = PortalControllerPreviewStatus()[PortalStatusKeyJournal];
+    return [j isKindOfClass:[NSArray class]] ? [j componentsJoinedByString:@"\n"] : @"";
 }
 
 static NSString *Status(NSString *key) {
@@ -609,6 +621,25 @@ static BOOL IsInside(UIView *view, UIView *ancestor) {
         [self shot:@"03-idle"];
     });
 
+    // ---- 3b. Rendering evidence (0.1.0~beta5): what Settings' diagnostics will show --------------
+    STEP(0.3, {
+        NSDictionary *e = RenderEvidence();
+        Check([e[@"overlays"] containsString:@"attached YES"], [NSString stringWithFormat:@"evidence: attached (%@)", e[@"overlays"]]);
+        Check([e[@"frames"] containsString:@"on screen YES"], [NSString stringWithFormat:@"evidence: orb on screen (%@)", e[@"frames"]]);
+        Check([e[@"visibility"] containsString:@"overlay shown"] && [e[@"visibility"] containsString:@"no ancestor hides"],
+              [NSString stringWithFormat:@"evidence: nothing hides, fades or clips it (%@)", e[@"visibility"]]);
+        Check([e[@"hitTest"] containsString:@"reaches PORTAL"], [NSString stringWithFormat:@"evidence: touch path (%@)", e[@"hitTest"]]);
+        Check([e[@"hookCalls"] containsString:@"viewWillAppear"] && ![e[@"hookCalls"] containsString:@"viewWillAppear 0"],
+              [NSString stringWithFormat:@"evidence: hook calls counted (%@)", e[@"hookCalls"]]);
+        Check([e[@"coverSheet"] containsString:@"-> visible"], [NSString stringWithFormat:@"evidence: Cover Sheet flags (%@)", e[@"coverSheet"]]);
+        Check([e[@"dataProtection"] containsString:@"decided by"], [NSString stringWithFormat:@"evidence: data protection (%@)", e[@"dataProtection"]]);
+        Check([e[@"lastPresented"] containsString:@"full portal"], [NSString stringWithFormat:@"evidence: last presentation (%@)", e[@"lastPresented"]]);
+        NSString *j = JournalText();
+        Check([j containsString:@"loaded into"] && [j containsString:@"access unlocked"] && [j containsString:@"attached to"] &&
+                  [j containsString:@"presented:"],
+              @"history: load, unlock, attach and presentation recorded with times");
+    });
+
     // ---- 4. FINGERS: the fix for "renders but does not respond" ------------------------------
     STEP(0.5, {
         CSScrollView *scroll = self.coverSheet.scrollView;
@@ -823,6 +854,36 @@ static BOOL IsInside(UIView *view, UIView *ancestor) {
               @"Animation Center absent: Backgrounds opens nothing and says why");
         [[self overlay] collapseAnimated:NO];
         [self installCompanion:@"Library/PreferenceBundles/HCGAnimationCenterPrefs.bundle/Info.plist"];
+    });
+
+    // ---- 11b. Cover Sheet test orb (0.1.0~beta5) -------------------------------------------
+    STEP(0.4, {
+        [self setPrefs:@{PortalKeyDiagnosticOrb : @YES}];
+        [self.coverSheet setNotificationCount:7]; // the full portal would have no room here
+        [self relayout];
+        WAIT_UNTIL(2, [Status(PortalStatusKeyVisibility) isEqualToString:@"visible"] && [self overlay].diagnosticMode);
+        PortalOverlayView *o = [self overlay];
+        Check(o.diagnosticMode && [Status(PortalStatusKeyVisibility) isEqualToString:@"visible"],
+              [NSString stringWithFormat:@"test orb shown on the unlocked Cover Sheet, even with no room for the portal (%@)",
+                                         Status(PortalStatusKeyVisibility)]);
+        Check(fabs(o.layout.cx - o.bounds.size.width / 2) < 1 && o.layout.diameter == 120, @"test orb: fixed place and size");
+        Check(o.portalView.isPaused && o.portalView.runningAnimationCount == 0, @"test orb: no animation work");
+        Check([self fingerTapOrb], @"finger tap on the test orb delivered");
+        WAIT_UNTIL(1, o.diagnosticTaps > 0);
+        Check(o.diagnosticTaps == 1 && !o.expanded, @"finger tap counted on the test orb; no menu");
+        Check([RenderEvidence()[@"testOrb"] isEqualToString:@"1 taps"] && [JournalText() containsString:@"test orb tapped (1)"],
+              @"test orb taps reported to Settings");
+        [self state:@"09b-test-orb" caption:@"Cover Sheet Test Orb: static, no menu, counts taps"];
+        [self shot:@"09b-test-orb"];
+        [self lockPhone];
+        WAIT_UNTIL(1, [self portalViewsInWindow] == 0);
+        Check([self portalViewsInWindow] == 0, @"test orb: locking removes it at once");
+        [self setPrefs:@{PortalKeyDiagnosticOrb : @NO}];
+        [self.coverSheet setNotificationCount:0];
+        [self unlockPhone];
+        [self pullDownCoverSheet];
+        WAIT_UNTIL(2, [Status(PortalStatusKeyVisibility) isEqualToString:@"visible"]);
+        Check(![self overlay].diagnosticMode && ![self overlay].portalView.hidden, @"test orb off: the full portal is back");
     });
 
     // ---- 12. Coexistence: notifications and media (unlocked Cover Sheet) ----------------------
@@ -1058,6 +1119,54 @@ static BOOL IsInside(UIView *view, UIView *ancestor) {
         WAIT_UNTIL(0.8, NO);
         [self state:@"19-settings" caption:@"Settings › HCG Portal"];
         [self shot:@"19-settings-root"];
+    });
+    STEP(0.5, {
+        PortalDiagnosticsController *diag = [[PortalDiagnosticsController alloc] init];
+        [self.settingsNav pushViewController:diag animated:NO];
+        [diag loadViewIfNeeded];
+        WAIT_UNTIL(3, diag.liveAnswer != nil);
+        Check(diag.liveAnswer.boolValue, @"Rendering Diagnostics: SpringBoard answered the live check");
+        NSString *report = diag.reportText;
+        Check([report containsString:@"✓ 3 Loaded in SpringBoard"] && [report containsString:@"✓ 11 Host and attachment"] &&
+                  [report containsString:@"✓ 13 Touch path"] && [report containsString:@"HISTORY"],
+              [NSString stringWithFormat:@"Rendering Diagnostics: stage report from live evidence (%@)",
+                                         [report substringToIndex:MIN((NSUInteger)500, report.length)]]);
+        [diag copyDiagnostics];
+        Check([[UIPasteboard generalPasteboard].string isEqualToString:report], @"Copy Diagnostics puts the whole report on the clipboard");
+        WAIT_UNTIL(0.6, NO);
+        [self state:@"22-diagnostics" caption:@"Settings › HCG Portal › Rendering Diagnostics"];
+        [self shot:@"22-settings-diagnostics"];
+        [self.settingsNav popViewControllerAnimated:NO];
+    });
+    STEP(0.5, {
+        [gLaunches removeAllObjects];
+        PortalVisualTestController *vt = [[PortalVisualTestController alloc] init];
+        [self.settingsNav pushViewController:vt animated:NO];
+        [vt loadViewIfNeeded];
+        [self.settingsWindow layoutIfNeeded];
+        WAIT_UNTIL(1, !CGRectIsEmpty(vt.overlay.orbFrame));
+        PortalOverlayView *o = vt.overlay;
+        CGPoint orb = [o convertPoint:CGPointMake(CGRectGetMidX(o.orbFrame), CGRectGetMidY(o.orbFrame)) toView:self.settingsWindow];
+        Check(PTSTap(self.settingsWindow, orb, 0.08), @"visual test: finger tap delivered in Settings");
+        WAIT_UNTIL(1, o.expanded);
+        Check(o.expanded && vt.menuOpens == 1, @"visual test: the real portal opens its menu inside Settings");
+        UIControl *item = o.itemControls.count > 2 ? o.itemControls[2] : nil;
+        CGPoint ip = [item convertPoint:CGPointMake(CGRectGetMidX(item.bounds), CGRectGetMidY(item.bounds)) toView:self.settingsWindow];
+        PTSTap(self.settingsWindow, ip, 0.08);
+        WAIT_UNTIL(1, vt.itemTaps > 0);
+        Check(vt.itemTaps == 1 && gLaunches.count == 0, @"visual test: a destination responds; nothing is opened");
+        CGPoint outside = [o convertPoint:CGPointMake(12, 12) toView:self.settingsWindow];
+        PTSTap(self.settingsWindow, outside, 0.08);
+        WAIT_UNTIL(1.5, !o.expanded);
+        Check(!o.expanded && vt.menuCloses >= 1, @"visual test: tap outside closes the menu");
+        WAIT_UNTIL(0.6, NO);
+        NSString *checks = [vt.checks componentsJoinedByString:@" | "];
+        Check([checks containsString:@"✓ Renderer"] && [checks containsString:@"✓ Artwork"] && [checks containsString:@"✓ Layout"] &&
+                  [checks containsString:@"✓ Animation"] && [checks containsString:@"✓ Menu opened"],
+              [NSString stringWithFormat:@"visual test: checks pass (%@)", checks]);
+        [self state:@"23-visual-test" caption:@"Settings › HCG Portal › Visual Test"];
+        [self shot:@"23-settings-visual-test"];
+        [self.settingsNav popViewControllerAnimated:NO];
     });
     STEP(0.5, {
         UIViewController *placement = [[NSClassFromString(@"PortalPlacementController") alloc] init];

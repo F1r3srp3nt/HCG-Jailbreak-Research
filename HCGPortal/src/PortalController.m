@@ -173,6 +173,14 @@ static NSString *PortalRectString(CGRect r) {
     CFTimeInterval _grantedAt;
     BOOL _coverSheetVisibleAtGrant;
     BOOL _settling;
+
+    // 0.1.0~beta6: the placement solver's report and the Last Presentation Attempt.
+    PortalPlacementReport _report;
+    PortalLayout _solverLayout;          // what the full-portal solver chose (also in test orb mode)
+    NSArray<NSString *> *_attemptLines;  // the last eligible attempt, kept after the Cover Sheet closes
+    NSArray<NSString *> *_failedAttemptLines;
+    NSArray<NSString *> *_previousLaunchAttempt;
+    NSString *_attemptOutcome;
 }
 
 + (instancetype)shared {
@@ -277,6 +285,12 @@ static void PortalStatusRequested(CFNotificationCenterRef c, void *o, CFStringRe
     _settings = [PortalPreferences loadSettings];
     PortalDiagnosticLoggingEnabled = _settings.diagnosticLogging;
     _previousSession = [PortalPreferences previousSessionSummary];
+    {
+        // The previous SpringBoard launch's last attempt, before this launch's status replaces it.
+        NSDictionary *old = [PortalPreferences readStatus];
+        id failed = old[PortalStatusKeyFailedAttempt], last = old[PortalStatusKeyAttempt];
+        _previousLaunchAttempt = [failed isKindOfClass:[NSArray class]] ? failed : [last isKindOfClass:[NSArray class]] ? last : nil;
+    }
     [self breadcrumb:@"bootstrap"];
 
     if (!NSClassFromString(@"CSCoverSheetViewController") || !NSClassFromString(@"SBLockScreenManager")) {
@@ -883,14 +897,12 @@ static int PortalSignal(BOOL known, BOOL value) {
             _measurement = [PortalHost measureHost:host coverSheet:[self currentCoverSheet] exclude:_overlay];
             PortalLayoutInput input = _measurement.input;
             PortalPlacement placement = _settings.placement;
-            _layout = portal_layout(&input, &placement);
+            _solverLayout = portal_place(&input, &placement, _settings.compactOrb, &_report);
+            _layout = _solverLayout;
             if (_settings.diagnosticOrb) {
-                // Test orb: a fixed place (centre, 42 % down), never "no room", so attachment and touch can be
-                // checked independently of the layout solver.
-                CGSize size = host.bounds.size;
-                PortalLayout fixed = {PORTAL_LAYOUT_FULL, size.width / 2, size.height * 0.42, 120, 60,
-                                      _layout.anchor, _layout.floor};
-                _layout = fixed;
+                // Test orb (0.1.0~beta6): a fixed 88 pt orb in the measured safe area, from neither the solver nor
+                // any earlier layout, so attachment and touch are checked independently of placement.
+                _layout = portal_test_orb_layout(&input.bounds, &input.safe);
             }
         }
         _overlay.diagnosticMode = _settings.diagnosticOrb;
@@ -946,11 +958,13 @@ static int PortalSignal(BOOL known, BOOL value) {
             _overlay.hidden = !visible;
             _overlay.portalView.paused = !visible; // hidden or dark: no animation work at all
         } else if (_overlay.superview) {
-            // Cover Sheet test orb: static, no animation, no menu.
+            // Cover Sheet test orb: static, no animation, no menu. Nothing is inherited from a full-portal layout:
+            // the orb's frame comes from portal_test_orb_layout and the overlay is made fully opaque.
             _overlay.portalView.paused = YES;
             if (visible) {
                 PortalLayoutInput input = _measurement.input;
                 [_overlay applyLayout:_layout safe:input.safe animated:NO];
+                _overlay.alpha = 1;
             }
             _overlay.hidden = !visible;
         }
@@ -961,6 +975,7 @@ static int PortalSignal(BOOL known, BOOL value) {
                                                         PortalRectString(_overlay.window.bounds)];
             [self journal:@"presented: %@", _lastPresented];
         }
+        if (eligible) [self recordAttemptWithHost:host visible:visible];
         if (visible) {
             if (!_measureTimer) {
                 // A slow safety net for layout changes the hook does not report
@@ -1012,7 +1027,9 @@ static int PortalSignal(BOOL known, BOOL value) {
             return [NSString stringWithFormat:@"Cover Sheet not on screen (%@). Pull it down from the top after unlocking.", _coverSheetRaw ?: @"?"];
         case PORTAL_VIS_OPENING: return @"opening a destination";
         case PORTAL_VIS_NO_ROOM:
-            return [NSString stringWithFormat:@"no room between the clock and the obstacles (%@); the Cover Sheet test orb ignores this",
+            if (_settings.diagnosticOrb)
+                return [NSString stringWithFormat:@"the test orb does not fit the safe area %@", [self safeText]];
+            return [NSString stringWithFormat:@"no safe position: %@ (obstacles: %@)", [self solverSummary],
                                               _measurement.obstacleSummary ?: @"?"];
         case PORTAL_VIS_LOW_POWER_HIDDEN: return @"Low Power Mode is set to hide the portal";
     }
@@ -1100,6 +1117,149 @@ static int PortalSignal(BOOL known, BOOL value) {
         e[@"host"] = _hostSummary ?: @"none";
     }
     return e;
+}
+
+#pragma mark - Last Presentation Attempt (0.1.0~beta6)
+
+static NSString *PortalRectText(double x, double y, double w, double h) {
+    return [NSString stringWithFormat:@"(%.0f, %.0f, %.0f x %.0f)", x, y, w, h];
+}
+
+- (NSString *)safeText {
+    PortalLayoutInput input = _measurement.input;
+    return PortalRectText(input.safe.x, input.safe.y, input.safe.w, input.safe.h);
+}
+
+- (NSString *)obstacleName:(int)index {
+    if (index < 0) return @"the bottom reserve (flashlight, camera, home indicator)";
+    NSArray *names = _measurement.obstacleNames;
+    NSString *name = index < (int)names.count ? names[index] : @"?";
+    PortalRect r = _measurement.input.obstacles[index < PORTAL_MAX_OBSTACLES ? index : 0];
+    return [NSString stringWithFormat:@"#%d %@ %@", index, name, PortalRectText(r.x, r.y, r.w, r.h)];
+}
+
+/// One line per candidate the solver tried.
+- (NSArray<NSString *> *)candidateLines {
+    NSMutableArray *lines = [NSMutableArray array];
+    for (int i = 0; i < _report.candidateCount && i < PORTAL_MAX_CANDIDATES; i++) {
+        PortalCandidate c = _report.candidates[i];
+        NSString *head = [NSString stringWithFormat:@"%s %s %.0f pt", portal_layout_mode_name(c.mode), portal_column_name(c.column), c.diameter];
+        if (c.result == PORTAL_CANDIDATE_ACCEPTED) {
+            [lines addObject:[NSString stringWithFormat:@"%@ at (%.0f, %.0f): ACCEPTED", head, c.cx, c.cy]];
+        } else if (c.result == PORTAL_CANDIDATE_NO_GAP) {
+            [lines addObject:[NSString stringWithFormat:@"%@, column x %.0f: rejected, tallest free gap %.0f pt, %@ %@", head, c.cx,
+                                                        c.largestGap, c.largestGap > 0 ? @"ended by" : @"closed by",
+                                                        [self obstacleName:c.blocker]]];
+        } else {
+            [lines addObject:[NSString stringWithFormat:@"%@: rejected, %s (free region %.0f pt high, %.0f pt wide)", head,
+                                                        portal_candidate_result_name(c.result), _report.regionBottom - _report.regionTop,
+                                                        _report.regionRight - _report.regionLeft]];
+        }
+    }
+    return lines;
+}
+
+/// Why the solver found nothing, in one sentence.
+- (NSString *)solverSummary {
+    if (_report.candidateCount == 0) return @"the safe area is too small for any portal";
+    double tallest = 0;
+    int blocker = -1;
+    for (int i = 0; i < _report.candidateCount; i++)
+        if (_report.candidates[i].largestGap >= tallest) {
+            tallest = _report.candidates[i].largestGap;
+            blocker = _report.candidates[i].blocker;
+        }
+    return [NSString stringWithFormat:@"no column has %.0f pt free between the clock (y %.0f) and the bottom reserve (y %.0f); the tallest "
+                                      @"gap is %.0f pt, ended by %@",
+                                      PORTAL_COMPACT_SIZE, _report.regionTop,
+                                      _report.regionBottom, tallest, [self obstacleName:blocker]];
+}
+
+/// Rebuilds the Last Presentation Attempt from the live objects after an eligible update. Kept when the
+/// Cover Sheet closes; the last attempt that did not present is kept separately.
+- (void)recordAttemptWithHost:(UIView *)host visible:(BOOL)visible {
+    NSMutableArray<NSString *> *l = [NSMutableArray array];
+    NSString *mode = _settings.diagnosticOrb ? @"Cover Sheet TEST ORB (fixed 88 pt, independent of the placement solver)"
+                     : _settings.compactOrb ? @"FULL PORTAL, Compact Orb on" : @"FULL PORTAL";
+    [l addObject:[NSString stringWithFormat:@"%@ mode: %@", PortalClock(nil), mode]];
+    NSString *outcome = visible ? [NSString stringWithFormat:@"PRESENTED (%s, %.0f pt)", portal_layout_mode_name(_layout.mode), _layout.diameter]
+                                : [NSString stringWithFormat:@"NOT SHOWN: %@", [self refusalReason]];
+    [l addObject:[@"result: " stringByAppendingString:outcome]];
+    if (!host) {
+        [l addObject:[NSString stringWithFormat:@"host: none: %@", _hostSummary ?: @"?"]];
+    } else {
+        PortalHostMeasurement *m = _measurement;
+        PortalLayoutInput in = m.input;
+        for (NSString *g in m.geometryLines) [l addObject:[@"geometry: " stringByAppendingString:g]];
+        [l addObject:[NSString stringWithFormat:@"clock: anchor y %.0f (%@)", _report.anchor,
+                                                _report.anchorEstimated ? @"ESTIMATED: no clock view measured" : m.anchorSource]];
+        for (NSString *c in m.clockLines) [l addObject:[@"  clock: " stringByAppendingString:c]];
+        [l addObject:[NSString stringWithFormat:@"obstacles: %d measured; %d below the clock used, %d above it ignored, %d invalid",
+                                                in.obstacleCount, _report.obstaclesUsed, _report.obstaclesAboveAnchor, _report.obstaclesInvalid]];
+        for (int i = 0; i < in.obstacleCount; i++) [l addObject:[@"  " stringByAppendingString:[self obstacleName:i]]];
+        for (NSString *g in m.ignoredLines) [l addObject:[@"  ignored: " stringByAppendingString:g]];
+        [l addObject:[NSString stringWithFormat:@"free region: y %.0f to %.0f, x %.0f to %.0f (safe area %@)", _report.regionTop,
+                                                _report.regionBottom, _report.regionLeft, _report.regionRight, [self safeText]]];
+        [l addObject:@"candidates (full-portal solver, in order):"];
+        for (NSString *c in [self candidateLines]) [l addObject:[@"  " stringByAppendingString:c]];
+        if (_solverLayout.mode == PORTAL_LAYOUT_HIDDEN) {
+            [l addObject:[@"solver: NO SAFE POSITION: " stringByAppendingString:[self solverSummary]]];
+        } else {
+            double r = _solverLayout.diameter / 2;
+            [l addObject:[NSString stringWithFormat:@"solver: %s %.0f pt, rect %@ in host", portal_layout_mode_name(_solverLayout.mode),
+                                                    _solverLayout.diameter,
+                                                    PortalRectText(_solverLayout.cx - r, _solverLayout.cy - r, _solverLayout.diameter, _solverLayout.diameter)]];
+        }
+        if (_layout.mode != PORTAL_LAYOUT_HIDDEN) {
+            double r = _layout.diameter / 2;
+            CGRect sel = CGRectMake(_layout.cx - r, _layout.cy - r, _layout.diameter, _layout.diameter);
+            [l addObject:[NSString stringWithFormat:@"selected: %@%@ in host, %@ in window", _settings.diagnosticOrb ? @"test orb " : @"",
+                                                    PortalRectString(sel), PortalRectString([host convertRect:sel toView:nil])]];
+        } else {
+            [l addObject:@"selected: none (hidden)"];
+        }
+        // What is actually on screen now.
+        UIWindow *w = host.window;
+        CGRect orbInOverlay = _overlay.orbFrame;
+        CGRect orbInWindow = [_overlay convertRect:orbInOverlay toView:nil];
+        [l addObject:[NSString stringWithFormat:@"overlay: %@, frame %@ in host, %@ in window, hidden %@, alpha %.2f",
+                                                _overlay.superview == host ? @"attached to the host" : @"NOT attached to the host",
+                                                PortalRectString(_overlay.frame), PortalRectString([_overlay convertRect:_overlay.bounds toView:nil]),
+                                                _overlay.hidden ? @"YES" : @"no", _overlay.alpha]];
+        [l addObject:[NSString stringWithFormat:@"orb: frame %@ in window, hidden %@, alpha %.2f, %@", PortalRectString(orbInWindow),
+                                                _overlay.orbHidden ? @"YES" : @"no", _overlay.orbAlpha,
+                                                _settings.diagnosticOrb ? @"test orb drawing" : (_overlay.portalView.hidden ? @"renderer HIDDEN" : @"renderer shown")]];
+        // The part of the orb that can be seen: clipped by every clipping ancestor and the window.
+        CGRect seen = CGRectNull;
+        if (w && !CGRectIsEmpty(orbInOverlay)) {
+            seen = orbInWindow;
+            for (UIView *a = _overlay; a && a != w; a = a.superview)
+                if (a.clipsToBounds || a.layer.masksToBounds) seen = CGRectIntersection(seen, [a convertRect:a.bounds toView:nil]);
+            seen = CGRectIntersection(seen, w.bounds);
+        }
+        double area = orbInWindow.size.width * orbInWindow.size.height;
+        double seenArea = CGRectIsNull(seen) ? 0 : seen.size.width * seen.size.height;
+        BOOL drawn = visible && !_overlay.hidden && _overlay.alpha >= 0.02 && !_overlay.orbHidden && _overlay.orbAlpha >= 0.02;
+        [l addObject:[NSString stringWithFormat:@"on screen: %@ (%.0f %% of the orb inside the screen and every clip)%@",
+                                                drawn && seenArea > 0 ? @"YES" : @"NO", area > 0 ? 100.0 * seenArea / area : 0.0,
+                                                drawn ? @"" : @"; not drawn now"]];
+        if (drawn && seenArea > 0) {
+            CGPoint centre = CGPointMake(CGRectGetMidX(orbInWindow), CGRectGetMidY(orbInWindow));
+            UIView *hit = [w hitTest:centre withEvent:nil];
+            BOOL reaches = NO;
+            for (UIView *v = hit; v; v = v.superview)
+                if (v == _overlay) reaches = YES;
+            [l addObject:[NSString stringWithFormat:@"touch at the orb's centre reaches: %@ (%@)", reaches ? @"PORTAL" : @"SOMETHING ELSE",
+                                                    hit ? NSStringFromClass([hit class]) : @"nothing"]];
+        }
+    }
+    _attemptLines = l;
+    if (!visible) _failedAttemptLines = l;
+    if (![outcome isEqualToString:_attemptOutcome ?: @""]) {
+        _attemptOutcome = outcome;
+        [self journal:@"attempt (%@): %@", _settings.diagnosticOrb ? @"test orb" : @"full portal", outcome];
+        [self scheduleStatus];
+    }
 }
 
 #pragma mark - Destinations
@@ -1413,6 +1573,9 @@ static NSString *PortalStatusText(PortalAvailability a) {
         PortalStatusKeyTouch : touch,
         PortalStatusKeyRender : [self renderEvidence],
         PortalStatusKeyJournal : [_journal copy],
+        PortalStatusKeyAttempt : _attemptLines ?: @[],
+        PortalStatusKeyFailedAttempt : _failedAttemptLines ?: @[],
+        PortalStatusKeyPreviousAttempt : _previousLaunchAttempt ?: @[],
         PortalStatusKeyLauncher : _launcher.route ?: @"not checked",
         PortalStatusKeyCompanions : [PortalCompanions summaryIncludingRuntime:live],
         PortalStatusKeyLastAction : _lastAction ?: @"none",

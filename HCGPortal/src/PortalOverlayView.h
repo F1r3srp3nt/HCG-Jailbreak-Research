@@ -79,6 +79,9 @@ NSDictionary<NSString *, id> *PortalOverlayTouchDiagnostics(void);
 
 // Introspection for tests and the preview.
 @property (nonatomic, readonly) CGRect orbFrame;
+/// The orb's own hidden flag and alpha (0.1.0~beta6 attempt report).
+@property (nonatomic, readonly) BOOL orbHidden;
+@property (nonatomic, readonly) CGFloat orbAlpha;
 @property (nonatomic, readonly) NSArray<UIControl *> *itemControls;
 @property (nonatomic, readonly, nullable) NSString *visibleMessage;
 @property (nonatomic, readonly) NSArray<PortalMenuItem *> *currentItems;

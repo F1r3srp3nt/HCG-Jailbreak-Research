@@ -56,6 +56,16 @@ typedef NS_ENUM(NSInteger, PSIAuthMode) {
 @interface CSQuickActionsButton : UIControl
 @end
 
+/// 0.1.0~beta6, from the beta 5 device evidence (iPhone 11 Pro Max, iOS 17.4): page-sized containers.
+/// CSQuickActionsView holds the flashlight and camera buttons; CSTeachableMomentsContainerView holds the
+/// "swipe up" hint. Both are transparent and pass touches through except on their content.
+@interface CSQuickActionsView : UIView
+@end
+
+@interface CSTeachableMomentsContainerView : UIView
+@property (nonatomic, readonly) UILabel *hint;
+@end
+
 /// The Cover Sheet's scroll view (iOS 17.0.3: CSCoverSheetView's CSScrollView), an ancestor of
 /// the main page. Like SpringBoard (-_setupBackgroundContentGestureOnScrollView:,
 /// -_setupComplicationGestureOnScrollView:), it carries SpringBoard's own recognizers, which
@@ -88,6 +98,13 @@ typedef NS_ENUM(NSInteger, PSIAuthMode) {
 @property (nonatomic) BOOL mainPageAvailable;
 - (void)setNotificationCount:(NSUInteger)count;
 - (void)setShowsMedia:(BOOL)shows;
+@property (nonatomic, readonly) CSQuickActionsView *quickActionsView;
+@property (nonatomic, readonly) CSTeachableMomentsContainerView *teachableMomentsView;
+/// The beta 5 device configuration: twelve NCNotificationListCell. Three are visible, stacked at the
+/// bottom; eight are in a clipping list scrolled out of view; one is transparent (alpha 0).
+/// NO restores the normal sample cells.
+- (void)setDeviceEvidenceNotifications:(BOOL)on;
+@property (nonatomic, readonly) NSArray<NCNotificationListCell *> *deviceEvidenceCells;
 @end
 
 @interface SBLockScreenManager : NSObject

@@ -62,9 +62,11 @@ ITEMS = [
     button("openVisualTest", "Visual Test in Settings", "openVisualTest:"),
     pref("PSSwitchCell", "diagnosticOrb", "Cover Sheet Test Orb", False),
     group("placementGroup", "Placement",
-          "On the Cover Sheet the portal sits below the clock and widgets and above notifications. It moves, shrinks, collapses to a "
-          "small orb or hides when notifications, media controls, the flashlight or the camera need the space."),
+          "On the Cover Sheet the portal sits below the clock and widgets. If notifications, media controls, the flashlight or "
+          "the camera need that space, it moves to the nearest free place, shrinks or collapses to a small orb, and hides only "
+          "when no safe place exists (Rendering Diagnostics says why). Compact Orb always uses the small orb."),
     button("openPlacement", "Position & Size", "openPlacement:"),
+    pref("PSSwitchCell", "compactOrb", "Compact Orb", False),
     group("appearanceGroup", "Appearance"),
     pref("PSLinkListCell", "palette", "Colour", "signature", detail="PSListItemsController",
          validValues=["signature", "aurora", "solar", "mono"],

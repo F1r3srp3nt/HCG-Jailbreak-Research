@@ -41,6 +41,7 @@
 #import "PortalDiagnosticsController.h"
 #import "PortalVisualTestController.h"
 #import "PortalCore.h"
+#import "PortalHost.h"
 #import "PortalLauncher.h"
 #import "PortalOverlayView.h"
 #import "PortalPreferences.h"
@@ -78,6 +79,15 @@ static NSDictionary *RenderEvidence(void) {
 static NSString *JournalText(void) {
     id j = PortalControllerPreviewStatus()[PortalStatusKeyJournal];
     return [j isKindOfClass:[NSArray class]] ? [j componentsJoinedByString:@"\n"] : @"";
+}
+
+static NSArray<NSString *> *AttemptLines(NSString *key) {
+    id a = PortalControllerPreviewStatus()[key];
+    return [a isKindOfClass:[NSArray class]] ? a : @[];
+}
+
+static NSString *AttemptText(NSString *key) {
+    return [AttemptLines(key) componentsJoinedByString:@"\n"];
 }
 
 static NSString *Status(NSString *key) {
@@ -367,11 +377,17 @@ static BOOL IsInside(UIView *view, UIView *ancestor) {
     [views addObject:_coverSheet.flashlight];
     [views addObject:_coverSheet.camera];
     if (_coverSheet.mediaView) [views addObject:_coverSheet.mediaView];
+    [views addObjectsFromArray:_coverSheet.deviceEvidenceCells];
+    if (_coverSheet.teachableMomentsView.hint) [views addObject:_coverSheet.teachableMomentsView.hint];
     [views addObject:_coverSheet.dateView];
     [views addObject:_coverSheet.complicationContainerViewController.view];
     for (UIView *v in views) {
-        if (v.hidden) continue;
-        if (CGRectIntersectsRect(orb, [v convertRect:v.bounds toView:_window])) return NO;
+        if (v.hidden || v.alpha < 0.02) continue;
+        CGRect r = [v convertRect:v.bounds toView:_window];
+        // Only the part that can be seen (a scrolled-out cell in a clipping list is nowhere).
+        for (UIView *a = v.superview; a && a != _window; a = a.superview)
+            if (a.clipsToBounds) r = CGRectIntersection(r, [a convertRect:a.bounds toView:_window]);
+        if (!CGRectIsNull(r) && CGRectIntersectsRect(orb, r)) return NO;
     }
     return YES;
 }
@@ -866,7 +882,14 @@ static BOOL IsInside(UIView *view, UIView *ancestor) {
         Check(o.diagnosticMode && [Status(PortalStatusKeyVisibility) isEqualToString:@"visible"],
               [NSString stringWithFormat:@"test orb shown on the unlocked Cover Sheet, even with no room for the portal (%@)",
                                          Status(PortalStatusKeyVisibility)]);
-        Check(fabs(o.layout.cx - o.bounds.size.width / 2) < 1 && o.layout.diameter == 120, @"test orb: fixed place and size");
+        Check(fabs(o.layout.cx - o.bounds.size.width / 2) < 1 && o.layout.diameter == PORTAL_TEST_ORB_SIZE,
+              [NSString stringWithFormat:@"test orb: fixed place and size (%.0f pt)", o.layout.diameter]);
+        Check(!o.orbHidden && o.orbAlpha > 0.98 && o.alpha > 0.98 && !o.hidden && !CGRectIsEmpty(o.orbFrame),
+              @"test orb: nothing inherited from the full portal's no-room layout (orb shown, opaque, nonzero frame)");
+        Check([AttemptText(PortalStatusKeyAttempt) containsString:@"mode: Cover Sheet TEST ORB"] &&
+                  [AttemptText(PortalStatusKeyAttempt) containsString:@"selected: test orb"] &&
+                  [AttemptText(PortalStatusKeyAttempt) containsString:@"solver: NO SAFE POSITION"],
+              @"attempt report: test orb mode, its own frame, and what the full-portal solver would do");
         Check(o.portalView.isPaused && o.portalView.hidden, @"test orb: animated renderer paused and hidden");
         Check([self fingerTapOrb], @"finger tap on the test orb delivered");
         WAIT_UNTIL(1, o.diagnosticTaps > 0);
@@ -884,6 +907,152 @@ static BOOL IsInside(UIView *view, UIView *ancestor) {
         [self pullDownCoverSheet];
         WAIT_UNTIL(2, [Status(PortalStatusKeyVisibility) isEqualToString:@"visible"]);
         Check(![self overlay].diagnosticMode && ![self overlay].portalView.hidden, @"test orb off: the full portal is back");
+    });
+
+    // ---- 11c. The beta 5 device evidence (0.1.0~beta6) ----------------------------------------
+    // iPhone 11 Pro Max, iOS 17.4: page-sized CSQuickActionsView and CSTeachableMomentsContainerView
+    // (always present in this stand-in now) and twelve NCNotificationListCell. Beta 5 counted the
+    // containers as occupied and hid ("no room"); the portal must now be placed, clear of everything.
+    STEP(0.4, {
+        [self.coverSheet setNotificationCount:0];
+        [self.coverSheet setDeviceEvidenceNotifications:YES];
+        [self relayout];
+        WAIT_UNTIL(2, [Status(PortalStatusKeyVisibility) isEqualToString:@"visible"]);
+        PortalOverlayView *o = [self overlay];
+        NSString *attempt = AttemptText(PortalStatusKeyAttempt);
+        Check([Status(PortalStatusKeyVisibility) isEqualToString:@"visible"] && o.layout.mode == PORTAL_LAYOUT_FULL,
+              [NSString stringWithFormat:@"device evidence (page-sized containers, 12 cells): the full portal is placed (%@, %s)",
+                                         Status(PortalStatusKeyVisibility), portal_layout_mode_name(o.layout.mode)]);
+        Check([self orbClearOfObstacles], @"device evidence: clear of the stack, the buttons and the hint");
+        Check([attempt containsString:@"CSQuickActionsView"] && [attempt containsString:@"CSTeachableMomentsContainerView"] &&
+                  [attempt containsString:@"page-sized container: its visible children are measured"],
+              @"attempt report: both containers recognised, their children measured");
+        Check([attempt containsString:@"CSQuickActionsButton in CSQuickActionsView"] && [attempt containsString:@"UILabel in CSTeachableMomentsContainerView"],
+              @"attempt report: flashlight, camera and hint measured as obstacles");
+        Check([attempt containsString:@"off screen or clipped away"] && [attempt containsString:@"hidden or transparent"],
+              @"attempt report: scrolled-out and transparent cells ignored, with the reason");
+        Check([attempt containsString:@"result: PRESENTED"] && [attempt containsString:@"ACCEPTED"] &&
+                  [attempt containsString:@"on screen: YES (100 %"] && [attempt containsString:@"reaches: PORTAL"],
+              [NSString stringWithFormat:@"attempt report: presented, on screen, touch reaches Portal (%@)",
+                                         [attempt substringToIndex:MIN((NSUInteger)400, attempt.length)]]);
+        Check([attempt containsString:@"geometry: host"] && [attempt containsString:@"geometry: window"] &&
+                  [attempt containsString:@"geometry: safe area"] && [attempt containsString:@"clock: anchor"] &&
+                  [attempt containsString:@"free region"] && [attempt containsString:@"selected: ("] && [attempt containsString:@"overlay: attached"],
+              @"attempt report: host, window, safe area, clock, region, selection and overlay recorded");
+        Check([self fingerTapOrb], @"device evidence: finger tap on the orb delivered");
+        WAIT_UNTIL(1, [self overlay].expanded);
+        Check([self overlay].expanded, @"device evidence: the menu opens");
+        [self state:@"09c-device-evidence" caption:@"Beta 5 device configuration: placed under the clock, menu open"];
+        [self shot:@"09c-device-evidence"];
+        [[self overlay] collapseAnimated:NO];
+        Check(![self overlay].expanded, @"device evidence: the menu closes");
+
+        // Compact Orb setting.
+        [self setPrefs:@{PortalKeyCompactOrb : @YES}];
+        [self relayout];
+        WAIT_UNTIL(1, [self overlay].layout.mode == PORTAL_LAYOUT_COMPACT);
+        Check([self overlay].layout.mode == PORTAL_LAYOUT_COMPACT && [self orbClearOfObstacles], @"Compact Orb: the 56 pt orb");
+        [self setPrefs:@{PortalKeyCompactOrb : @NO}];
+        [self relayout];
+    });
+    STEP(0.4, {
+        // Notification-heavy: no safe place anywhere. Hidden, with every candidate's rejection reason, and the
+        // snapshot kept after the Cover Sheet closes.
+        [self.coverSheet setNotificationCount:7];
+        [self relayout];
+        WAIT_UNTIL(1, [Status(PortalStatusKeyVisibility) isEqualToString:@"no-room"]);
+        NSString *failed = AttemptText(PortalStatusKeyFailedAttempt);
+        Check([Status(PortalStatusKeyVisibility) isEqualToString:@"no-room"] && [self overlay].hidden,
+              @"notification-heavy: hidden, nothing intercepted");
+        Check([failed containsString:@"result: NOT SHOWN: no safe position"] && [failed containsString:@"rejected, tallest free gap"] &&
+                  [failed containsString:@"solver: NO SAFE POSITION"] && [failed containsString:@"NCNotificationListCell"],
+              [NSString stringWithFormat:@"failed attempt: each candidate rejected with its reason (%@)",
+                                         [failed substringToIndex:MIN((NSUInteger)400, failed.length)]]);
+        [self lockPhone];
+        WAIT_UNTIL(1, [self portalViewsInWindow] == 0);
+        Check([self portalViewsInWindow] == 0 && [AttemptText(PortalStatusKeyFailedAttempt) isEqualToString:failed] &&
+                  AttemptLines(PortalStatusKeyAttempt).count > 0,
+              @"locked: Portal removed; the last and the last failed attempt are kept");
+        [self.coverSheet setNotificationCount:0];
+        [self.coverSheet setDeviceEvidenceNotifications:NO];
+        [self unlockPhone];
+        [self pullDownCoverSheet];
+        WAIT_UNTIL(2, [Status(PortalStatusKeyVisibility) isEqualToString:@"visible"]);
+        Check([Status(PortalStatusKeyVisibility) isEqualToString:@"visible"], @"device evidence cleared: shown again");
+    });
+
+    // ---- 11d. Obstacle measurement fixtures on several screen sizes (0.1.0~beta6) ---------------
+    // A synthetic Cover Sheet in its own window per size, measured by the real PortalHost: page-sized
+    // containers, a clipping list with scrolled-out cells, transparent, hidden and off-screen cells, an
+    // empty transparent view inside a container, and a clock.
+    STEP(0.3, {
+        CGSize sizes[] = {{320, 568}, {375, 812}, {414, 896}, {430, 932}};
+        for (int k = 0; k < 4; k++) {
+            CGFloat W = sizes[k].width, H = sizes[k].height;
+            UIWindow *w = [[UIWindow alloc] initWithWindowScene:self.window.windowScene];
+            w.frame = CGRectMake(0, 0, W, H);
+            w.windowLevel = self.window.windowLevel - 10; // behind the stand-in Lock Screen
+            w.hidden = NO;
+            UIView *host = [[UIView alloc] initWithFrame:w.bounds];
+            [w addSubview:host];
+            SBFLockScreenDateView *clock = [[SBFLockScreenDateView alloc] initWithFrame:CGRectMake(0, 60, W, 150)];
+            [host addSubview:clock];
+            CSQuickActionsView *qa = [[CSQuickActionsView alloc] initWithFrame:w.bounds];
+            for (int i = 0; i < 2; i++) {
+                CSQuickActionsButton *b = [[CSQuickActionsButton alloc] initWithFrame:CGRectMake(i ? W - 96 : 46, H - 106, 50, 50)];
+                [qa addSubview:b];
+            }
+            UIView *empty = [[UIView alloc] initWithFrame:CGRectMake(40, 300, W - 80, 120)]; // transparent, nothing drawn
+            [qa addSubview:empty];
+            [w addSubview:qa];
+            CSTeachableMomentsContainerView *tm = [[CSTeachableMomentsContainerView alloc] initWithFrame:w.bounds];
+            UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake((W - 180) / 2, H - 74, 180, 18)];
+            hint.text = @"Swipe up to open";
+            [tm addSubview:hint];
+            [w addSubview:tm];
+            CGFloat bottom = H - 124;
+            for (int i = 0; i < 3; i++) {
+                NCNotificationListCell *c = [[NCNotificationListCell alloc] initWithFrame:CGRectMake(10 + i * 6, bottom - 76 - i * 9, W - 20 - i * 12, 76)];
+                c.backgroundColor = [UIColor colorWithWhite:1 alpha:0.2];
+                [host addSubview:c];
+            }
+            UIView *list = [[UIView alloc] initWithFrame:CGRectMake(0, bottom - 120, W, 120)];
+            list.clipsToBounds = YES;
+            [host addSubview:list];
+            for (int i = 0; i < 6; i++)
+                [list addSubview:[[NCNotificationListCell alloc] initWithFrame:CGRectMake(10, 140 + i * 72, W - 20, 64)]];
+            NCNotificationListCell *ghost = [[NCNotificationListCell alloc] initWithFrame:CGRectMake(10, 300, W - 20, 64)];
+            ghost.alpha = 0;
+            [host addSubview:ghost];
+            NCNotificationListCell *hiddenCell = [[NCNotificationListCell alloc] initWithFrame:CGRectMake(10, 380, W - 20, 64)];
+            hiddenCell.hidden = YES;
+            [host addSubview:hiddenCell];
+            NCNotificationListCell *below = [[NCNotificationListCell alloc] initWithFrame:CGRectMake(10, H + 40, W - 20, 64)];
+            [host addSubview:below];
+
+            PortalHostMeasurement *m = [PortalHost measureHost:host coverSheet:nil exclude:nil];
+            PortalLayoutInput in = m.input;
+            NSString *ignored = [m.ignoredLines componentsJoinedByString:@"\n"];
+            BOOL anyPageSized = NO;
+            for (int i = 0; i < in.obstacleCount; i++)
+                if (portal_obstacle_is_container(&in.obstacles[i], &in.bounds)) anyPageSized = YES;
+            Check(in.obstacleCount == 6 && !anyPageSized,
+                  [NSString stringWithFormat:@"%.0fx%.0f: 6 real obstacles (2 buttons, the hint, 3 stacked cells), no page-sized one (%d: %@)",
+                                             W, H, in.obstacleCount, m.obstacleSummary]);
+            Check(in.anchorKnown && fabs(in.anchorBottom - 210) < 1,
+                  [NSString stringWithFormat:@"%.0fx%.0f: clock measured (anchor %.0f)", W, H, in.anchorBottom]);
+            Check([ignored containsString:@"CSQuickActionsView"] && [ignored containsString:@"CSTeachableMomentsContainerView"] &&
+                      [ignored containsString:@"off screen or clipped away"] && [ignored containsString:@"hidden or transparent"] &&
+                      [ignored containsString:@"transparent, nothing drawn"],
+                  [NSString stringWithFormat:@"%.0fx%.0f: containers, clipped, off-screen, hidden and empty views ignored with reasons", W, H]);
+            PortalPlacement pl;
+            portal_placement_defaults(&pl);
+            PortalPlacementReport rep;
+            PortalLayout l = portal_place(&in, &pl, 0, &rep);
+            Check(l.mode != PORTAL_LAYOUT_HIDDEN,
+                  [NSString stringWithFormat:@"%.0fx%.0f: placed (%s %.0f pt)", W, H, portal_layout_mode_name(l.mode), l.diameter]);
+            w.hidden = YES;
+        }
     });
 
     // ---- 12. Coexistence: notifications and media (unlocked Cover Sheet) ----------------------
@@ -1128,7 +1297,9 @@ static BOOL IsInside(UIView *view, UIView *ancestor) {
         Check(diag.liveAnswer.boolValue, @"Rendering Diagnostics: SpringBoard answered the live check");
         NSString *report = diag.reportText;
         Check([report containsString:@"✓ 3 Loaded in SpringBoard"] && [report containsString:@"✓ 11 Host and attachment"] &&
-                  [report containsString:@"✓ 13 Touch path"] && [report containsString:@"HISTORY"],
+                  [report containsString:@"✓ 11b Placement"] && [report containsString:@"✓ 13 Touch path"] &&
+                  [report containsString:@"LAST PRESENTATION ATTEMPT"] && [report containsString:@"LAST FAILED ATTEMPT"] &&
+                  [report containsString:@"HISTORY"],
               [NSString stringWithFormat:@"Rendering Diagnostics: stage report from live evidence (%@)",
                                          [report substringToIndex:MIN((NSUInteger)500, report.length)]]);
         [diag copyDiagnostics];

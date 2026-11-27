@@ -82,7 +82,9 @@ static NSString *DeviceModel(void) {
         tweak.length ? (versionMatch ? tweak : [NSString stringWithFormat:@"%@ is running but %s is installed: respring", tweak, PORTAL_VERSION]) : @"");
     row(kill ? @"✗" : @"✓", @"5 Kill switch", kill ? [NSString stringWithFormat:@"ON (%@ exists): Portal does nothing", PortalKillSwitchPath] : @"off");
     row(settings.enabled ? @"✓" : @"✗", @"6 Enable HCG Portal",
-        settings.enabled ? (settings.diagnosticOrb ? @"on (Cover Sheet test orb)" : @"on (full portal)") : @"off");
+        settings.enabled ? (settings.diagnosticOrb ? @"on (Cover Sheet test orb)"
+                            : settings.compactOrb ? @"on (full portal, Compact Orb)" : @"on (full portal)")
+                         : @"off");
     row([state isEqualToString:PortalEngineStateActive] ? @"✓" : (state.length ? @"✗" : @"–"), @"7 Engine",
         [NSString stringWithFormat:@"%@ %@", state, Str(status[PortalStatusKeyDetail])]);
     row(Has(hooks, @"viewWillAppear") ? @"✓" : (Has(hooks, @"none") ? @"✗" : @"–"), @"8 Hooks",
@@ -94,6 +96,17 @@ static NSString *DeviceModel(void) {
     NSString *overlays = Str(render[@"overlays"]);
     row(Has(overlays, @"attached YES") ? @"✓" : (overlays.length ? @"✗" : @"–"), @"11 Host and attachment",
         [NSString stringWithFormat:@"%@; %@; %@", Str(render[@"host"]), Str(render[@"window"]), overlays]);
+    // 0.1.0~beta6: where the placement solver put the full portal (or why nowhere), from the last attempt.
+    NSArray *attemptLines = [status[PortalStatusKeyAttempt] isKindOfClass:[NSArray class]] ? status[PortalStatusKeyAttempt] : @[];
+    NSString *solver = @"", *testOrb = @"";
+    for (id line in attemptLines) {
+        NSString *text = Str(line);
+        if ([text hasPrefix:@"solver: "]) solver = [text substringFromIndex:8];
+        if ([text hasPrefix:@"selected: test orb"]) testOrb = text;
+    }
+    row(solver.length ? (Has(solver, @"NO SAFE POSITION") ? @"✗" : @"✓") : @"–", @"11b Placement (full portal)",
+        solver.length ? [NSString stringWithFormat:@"%@%@", solver, testOrb.length ? @" (test orb mode: the test orb does not use this)" : @""]
+                      : @"no attempt yet");
     NSString *frames = Str(render[@"frames"]);
     NSString *vis = Str(render[@"visibility"]);
     BOOL drawn = Has(frames, @"on screen YES") && Has(vis, @"overlay shown") && Has(vis, @"no ancestor");
@@ -120,6 +133,25 @@ static NSString *DeviceModel(void) {
     [r appendFormat:@"SpringBoard's last report: %@\n\n", status[PortalStatusKeyTimestamp] ? Str(status[PortalStatusKeyTimestamp]) : @"never"];
     [r appendString:@"STAGES\n"];
     for (NSString *line in [self verdictWithStatus:status liveAnswer:liveAnswer]) [r appendFormat:@"%@\n", line];
+
+    // 0.1.0~beta6: the geometry of the last presentation attempt, kept after the Cover Sheet closes.
+    NSArray *(^lines)(NSString *) = ^NSArray *(NSString *key) {
+        id v = status[key];
+        return [v isKindOfClass:[NSArray class]] ? v : @[];
+    };
+    NSArray *attempt = lines(PortalStatusKeyAttempt), *failed = lines(PortalStatusKeyFailedAttempt);
+    NSArray *previous = lines(PortalStatusKeyPreviousAttempt);
+    [r appendString:@"\nLAST PRESENTATION ATTEMPT (kept after the Cover Sheet closes)\n"];
+    if (!attempt.count) [r appendString:@"(none yet in this SpringBoard launch: unlock, then pull the Cover Sheet down from the top)\n"];
+    for (id line in attempt) [r appendFormat:@"%@\n", Str(line)];
+    if (failed.count && ![failed isEqualToArray:attempt]) {
+        [r appendString:@"\nLAST FAILED ATTEMPT\n"];
+        for (id line in failed) [r appendFormat:@"%@\n", Str(line)];
+    }
+    if (previous.count) {
+        [r appendString:@"\nPREVIOUS SPRINGBOARD LAUNCH, LAST (FAILED) ATTEMPT\n"];
+        for (id line in previous) [r appendFormat:@"%@\n", Str(line)];
+    }
 
     NSDictionary *render = [status[PortalStatusKeyRender] isKindOfClass:[NSDictionary class]] ? status[PortalStatusKeyRender] : @{};
     [r appendString:@"\nSPRINGBOARD EVIDENCE\n"];

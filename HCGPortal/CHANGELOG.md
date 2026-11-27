@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.1.0~beta6
+
+Layout repair from the first physical-device evidence (0.1.0~beta5 on an iPhone 11 Pro Max, iOS 17.4, Dopamine,
+ElleKit 1.2). On that iPhone, injection, hooks, the unlock gate, the Cover Sheet callbacks, the host view and the
+overlay all worked. The overlay attached to `CSMainPageContentViewController.view` in `SBCoverSheetWindow`, then hid:
+*"no room between the clock and the obstacles"*, layout hidden 0 pt, with `CSQuickActionsView` ×1,
+`CSTeachableMomentsContainerView` ×1 and `NCNotificationListCell` ×12. **Simulator validated only; not
+device-validated** until the owner confirms it on the iPhone.
+
+- **Cause:** Portal treated any view whose class name matched as occupied over its whole frame.
+  - `CSQuickActionsView` and `CSTeachableMomentsContainerView` are page-sized containers: the flashlight, the camera
+    and the "swipe up" hint are small children.
+  - So the first container below the clock set the floor at the clock itself, and the free band was zero.
+  - The Simulator stand-in had only the small buttons, so earlier previews could not show it.
+- **Obstacle measurement** (`PortalHost`):
+  - Each rectangle is the visible part of a view: clipped by every clipping ancestor and by the window, in the host's
+    coordinates. Scrolled-out notification cells and views off the screen count for nothing.
+  - Hidden and transparent views are skipped.
+  - A matched view whose visible rectangle is page-sized (half the height or 35 % of the area) is a container. Its
+    visible children with content (labels, images, controls, effects, a background or layer contents) are measured
+    instead; empty transparent views count for nothing.
+  - A page-sized clock or widget view no longer pushes the clock edge to the bottom.
+  - The walk covers more of iOS 17's deeper hierarchy (6,000 views, depth 40) and reports how much it visited.
+- **Adaptive placement** (`portal_place` in the C core) replaces the single band under the clock:
+  - In order: the chosen size, then the largest reduced size (at least 96 pt), then the 56 pt orb.
+  - For each size, it tries the preferred column (centre plus your horizontal offset), the centre, the left edge and
+    the right edge. The orb also scans every column 4 pt apart.
+  - In each column it uses the free gaps between obstacles (12 pt clearance), nearest your preferred height, below as
+    well as above notifications.
+  - It never goes above the clock, into the flashlight / camera / home-indicator area, off the safe area or over an
+    obstacle.
+  - It hides only when no column has room for the 56 pt orb; tests check this against an exhaustive search.
+- **Compact Orb** (Settings › HCG Portal › Placement): always the 56 pt orb.
+- **Cover Sheet Test Orb:**
+  - It is now a fixed 88 pt orb, centred, 40 % down the measured safe area and above the bottom reserve.
+  - It does not use the placement solver or any earlier layout, and is made fully opaque, so it never inherits a
+    hidden or zero-sized full-portal layout.
+  - The lock-state restrictions are unchanged.
+- **Last Presentation Attempt** (Rendering Diagnostics), rebuilt on every attempt on the unlocked Cover Sheet. It
+  records:
+  - the mode, and the result or the exact reason;
+  - host bounds, the host frame in the window, window bounds, screen and safe-area insets, and the safe-area
+    conversion;
+  - the clock rectangle and its source, or that it was estimated;
+  - every obstacle with its rectangle (and the container it is in);
+  - every ignored view with the reason;
+  - the free region;
+  - every candidate tried, with why it was rejected (tallest free gap and the obstacle that ends it);
+  - the selected rectangle in host and window coordinates;
+  - the overlay's and orb's actual frame, alpha and hidden state, how much of the orb is on screen through every
+    clip, and what a touch at its centre reaches.
+  
+  The snapshot is kept after the Cover Sheet closes. The last failed attempt is kept separately, and so is the
+  previous SpringBoard launch's. A new stage, *11b Placement*, gives the solver's verdict.
+- Unchanged: the unlock gate (fail closed; never on the locked Lock Screen; removed at once on lock), no
+  authentication code, the kill switch, off after installation, touch handling, Nexus, HCG Apps and Animation Center
+  integration.
+- Validation:
+  - host tests cover the device fixture: beta 5's measurement reproduces "hidden 0 pt", while measuring the
+    containers' children gives the full portal under the clock;
+  - also covered: notification-heavy lists, alternative columns, Compact Orb, the test orb on eight screen sizes, and
+    an exhaustive "hidden only if no position exists" search;
+  - the Simulator stand-in now has the page-sized containers and the twelve-cell device configuration, with
+    measurement fixtures on four screen sizes.
+
+
 ## 0.1.0~beta5
 
 Diagnostic candidate for physical-device rendering. **Simulator validated only. Not device-validated** until the

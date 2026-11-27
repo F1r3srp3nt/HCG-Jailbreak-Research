@@ -66,6 +66,32 @@ void PSIPostState(const char *name, uint64_t value) {
 @implementation CSQuickActionsButton
 @end
 
+/// Touches pass through everywhere except on a subview that takes them.
+static UIView *PSIPassThroughHit(UIView *container, CGPoint point, UIEvent *event) {
+    for (UIView *sub in container.subviews.reverseObjectEnumerator) {
+        if (sub.hidden || sub.alpha < 0.02 || !sub.userInteractionEnabled) continue;
+        UIView *hit = [sub hitTest:[container convertPoint:point toView:sub] withEvent:event];
+        if (hit) return hit;
+    }
+    return nil;
+}
+
+@implementation CSQuickActionsView
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    return PSIPassThroughHit(self, point, event);
+}
+@end
+
+@interface CSTeachableMomentsContainerView ()
+@property (nonatomic, readwrite) UILabel *hint;
+@end
+
+@implementation CSTeachableMomentsContainerView
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    return PSIPassThroughHit(self, point, event);
+}
+@end
+
 static UILabel *PSILabel(NSString *text, CGFloat size, UIFontWeight weight, CGFloat alpha) {
     UILabel *l = [[UILabel alloc] init];
     l.text = text;
@@ -125,6 +151,10 @@ void PSIHookMessageEx(Class cls, SEL selector, IMP replacement, IMP *original) {
     NSMutableArray<NCNotificationListCell *> *_cells;
     CSAdjunctItemView *_media;
     CSQuickActionsButton *_flashlight, *_camera;
+    CSQuickActionsView *_quickActions;
+    CSTeachableMomentsContainerView *_teachable;
+    UIView *_evidenceList; // clipping list for the device-evidence cells
+    NSMutableArray<NCNotificationListCell *> *_evidenceCells;
     UILabel *_caption;
     NSUInteger _notificationCount;
     BOOL _showsMedia;
@@ -206,6 +236,52 @@ void PSIHookMessageEx(Class cls, SEL selector, IMP replacement, IMP *original) {
 - (UILabel *)caption {
     return _caption;
 }
+- (CSQuickActionsView *)quickActionsView {
+    return _quickActions;
+}
+- (CSTeachableMomentsContainerView *)teachableMomentsView {
+    return _teachable;
+}
+- (NSArray<NCNotificationListCell *> *)deviceEvidenceCells {
+    return [_evidenceCells copy];
+}
+
+- (void)setDeviceEvidenceNotifications:(BOOL)on {
+    UIView *page = _main.view;
+    CGFloat W = self.view.bounds.size.width, H = self.view.bounds.size.height;
+    for (NCNotificationListCell *c in _evidenceCells) [c removeFromSuperview];
+    [_evidenceList removeFromSuperview];
+    _evidenceCells = [NSMutableArray array];
+    _evidenceList = nil;
+    if (!on) return;
+    CGFloat bottom = H - 34 - 50 - 22 - 18;
+    // Three visible, stacked as iOS 16+ does (front one lowest, the others peeking behind it).
+    for (int i = 2; i >= 0; i--) {
+        NCNotificationListCell *cell = [[NCNotificationListCell alloc] initWithFrame:CGRectMake(10 + i * 6, bottom - 76 - i * 9, W - 20 - i * 12, 76)];
+        PSIPlatter(cell, 20);
+        UILabel *t = PSILabel(i == 0 ? @"12 notifications (stack)" : @"", 14, UIFontWeightSemibold, 0.92);
+        t.frame = CGRectMake(16, 12, 260, 18);
+        [cell addSubview:t];
+        [page addSubview:cell];
+        [_evidenceCells addObject:cell];
+    }
+    // Eight in a clipping list, scrolled out of view (below its bounds): on no part of the screen.
+    _evidenceList = [[UIView alloc] initWithFrame:CGRectMake(0, bottom - 120, W, 120)];
+    _evidenceList.clipsToBounds = YES;
+    [page addSubview:_evidenceList];
+    for (int i = 0; i < 8; i++) {
+        NCNotificationListCell *cell = [[NCNotificationListCell alloc] initWithFrame:CGRectMake(10, 140 + i * 72, W - 20, 64)];
+        PSIPlatter(cell, 20);
+        [_evidenceList addSubview:cell];
+        [_evidenceCells addObject:cell];
+    }
+    // One transparent cell high on the page (a collapsing animation's leftover).
+    NCNotificationListCell *ghost = [[NCNotificationListCell alloc] initWithFrame:CGRectMake(10, 330, W - 20, 64)];
+    ghost.alpha = 0;
+    [page addSubview:ghost];
+    [_evidenceCells addObject:ghost];
+    [self.view setNeedsLayout];
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -275,6 +351,19 @@ void PSIHookMessageEx(Class cls, SEL selector, IMP replacement, IMP *original) {
     _media.hidden = YES;
     [page addSubview:_media];
 
+    // The page-sized containers the device reported (iOS 17.4): transparent, touches pass through.
+    _quickActions = [[CSQuickActionsView alloc] initWithFrame:v.bounds];
+    _quickActions.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [v addSubview:_quickActions];
+    _teachable = [[CSTeachableMomentsContainerView alloc] initWithFrame:v.bounds];
+    _teachable.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    UILabel *hint = PSILabel(@"Swipe up to open", 13, UIFontWeightMedium, 0.7);
+    hint.textAlignment = NSTextAlignmentCenter;
+    hint.frame = CGRectMake((W - 180) / 2, H - 34 - 40, 180, 18); // between the flashlight and the camera
+    [_teachable addSubview:hint];
+    _teachable.hint = hint;
+    [v addSubview:_teachable];
+
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightMedium];
     _flashlight = [[CSQuickActionsButton alloc] initWithFrame:CGRectMake(46, H - 34 - 50 - 22, 50, 50)];
     _camera = [[CSQuickActionsButton alloc] initWithFrame:CGRectMake(W - 46 - 50, H - 34 - 50 - 22, 50, 50)];
@@ -289,7 +378,7 @@ void PSIHookMessageEx(Class cls, SEL selector, IMP replacement, IMP *original) {
         iv.userInteractionEnabled = NO;
         [b addSubview:iv];
         b.accessibilityLabel = i == 0 ? @"Flashlight" : @"Camera";
-        [v addSubview:b];
+        [_quickActions addSubview:b];
     }
     UIView *home = [[UIView alloc] initWithFrame:CGRectMake((W - 134) / 2, H - 13, 134, 5)];
     home.backgroundColor = [UIColor colorWithWhite:1 alpha:0.85];

@@ -156,8 +156,14 @@ static void test_layout_basic(void) {
     CHECK(l.diameter >= PORTAL_SIZE_MIN && l.diameter < pl.size, "reduced size %f", l.diameter);
     CHECK(l.cy - l.diameter / 2 >= 300 + PORTAL_GAP - 1e-9 && l.cy + l.diameter / 2 <= 440 - PORTAL_GAP + 1e-9, "reduced fits");
 
-    // A media platter at 390: compact orb.
+    // A media platter at 390 (to 590): no room above it, but a reduced portal fits below it (0.1.0~beta6;
+    // beta 5 squeezed a compact orb above it).
     in.obstacles[0] = R(8, 390, 398, 200);
+    l = portal_layout(&in, &pl);
+    CHECK(l.mode == PORTAL_LAYOUT_REDUCED && l.cy - l.diameter / 2 >= 590 + PORTAL_GAP - 1e-9, "reduced below the platter (%s, cy %f)",
+          portal_layout_mode_name(l.mode), l.cy);
+    // A taller platter (390 to 680): only the compact orb above it.
+    in.obstacles[0] = R(8, 390, 398, 290);
     l = portal_layout(&in, &pl);
     CHECK(l.mode == PORTAL_LAYOUT_COMPACT && l.diameter == PORTAL_COMPACT_SIZE, "compact (%s)", portal_layout_mode_name(l.mode));
     CHECK(l.hitRadius >= 28, "compact orb keeps a 56 pt target");
@@ -570,11 +576,229 @@ static void test_launch_guard(void) {
     CHECK(portal_launch_guard_blocks(1, 0), "a maximum below one is treated as one");
 }
 
+// ---- 0.1.0~beta6: the beta 5 device evidence --------------------------------------------------------------
+//
+// iPhone 11 Pro Max (iPhone12,5), iOS 17.4: "visibility not-cover-sheet -> no-room: no room between the clock
+// and the obstacles", "layout hidden 0 pt", anchor estimated at 262, obstacles CSQuickActionsView ×1,
+// CSTeachableMomentsContainerView ×1, NCNotificationListCell ×12. The exact rectangles were not recorded by
+// beta 5; these fixtures model what the class names imply: both CS views are page-sized containers.
+
+static PortalLayoutInput device_11_pro_max(void) {
+    PortalLayoutInput in;
+    memset(&in, 0, sizeof in);
+    in.bounds = R(0, 0, 414, 896);
+    in.safe = R(0, 44, 414, 896 - 44 - 34);
+    in.anchorKnown = 1;
+    in.anchorBottom = 262;
+    return in;
+}
+
+// Twelve notification cells as iOS 16+ stacks them at the bottom (overlapping, the front one lowest).
+static void add_stack(PortalLayoutInput *in, double W, double H, int count) {
+    for (int i = 0; i < count && in->obstacleCount < PORTAL_MAX_OBSTACLES; i++) {
+        double inset = 8 + (i > 2 ? 2 : i) * 6;
+        in->obstacles[in->obstacleCount++] = R(inset, H - 34 - 50 - 22 - 18 - 76 - (i > 2 ? 2 : i) * 9, W - 2 * inset, 76);
+    }
+}
+
+static void check_clear(PortalLayout l, const PortalLayoutInput *in, const char *what) {
+    double r = l.diameter / 2;
+    PortalRect box = R(l.cx - r, l.cy - r, l.diameter, l.diameter);
+    CHECK(l.diameter > 0 && isfinite(l.cx) && isfinite(l.cy), "%s: nonzero, finite", what);
+    CHECK(box.x >= in->safe.x + PORTAL_EDGE_MARGIN - 1e-6 && box.x + box.w <= in->safe.x + in->safe.w - PORTAL_EDGE_MARGIN + 1e-6,
+          "%s: inside horizontally", what);
+    CHECK(box.y >= l.anchor + PORTAL_GAP - 1e-6, "%s: below the clock", what);
+    CHECK(box.y + box.h <= in->safe.y + in->safe.h - PORTAL_BOTTOM_RESERVE - PORTAL_GAP + 1e-6, "%s: above the quick actions", what);
+    for (int i = 0; i < in->obstacleCount; i++) {
+        PortalRect o = in->obstacles[i];
+        if (o.y + o.h <= l.anchor) continue;
+        PortalRect wide = R(o.x - PORTAL_GAP, o.y - PORTAL_GAP, o.w + 2 * PORTAL_GAP, o.h + 2 * PORTAL_GAP);
+        PortalRect inner = R(box.x + 1e-6, box.y + 1e-6, box.w - 2e-6, box.h - 2e-6); // touching the gap is clear
+        CHECK(!rects_intersect(inner, wide), "%s: clear of obstacle %d by the gap", what, i);
+    }
+}
+
+static void test_layout_device_evidence(void) {
+    PortalPlacement pl;
+    portal_placement_defaults(&pl);
+    PortalPlacementReport rep;
+
+    // 1. What beta 5 measured: the two containers counted as page-sized obstacles. Reproduces the device:
+    //    hidden, and the report names the container that closes the column.
+    PortalLayoutInput in = device_11_pro_max();
+    in.obstacles[in.obstacleCount++] = R(0, 0, 414, 896);   // CSQuickActionsView (container)
+    in.obstacles[in.obstacleCount++] = R(0, 0, 414, 896);   // CSTeachableMomentsContainerView (container)
+    add_stack(&in, 414, 896, 12);
+    PortalLayout l = portal_place(&in, &pl, 0, &rep);
+    CHECK(l.mode == PORTAL_LAYOUT_HIDDEN && l.diameter == 0, "beta 5 input reproduces the device: hidden 0 pt");
+    CHECK(rep.chosen == -1 && rep.candidateCount > 0, "every candidate rejected");
+    for (int i = 0; i < rep.candidateCount; i++)
+        CHECK(rep.candidates[i].result != PORTAL_CANDIDATE_ACCEPTED && rep.candidates[i].largestGap < rep.candidates[i].diameter,
+              "rejected candidate %d: largest gap below its size", i);
+    CHECK(rep.candidates[0].blocker == -1 || rep.candidates[0].blocker <= 1, "a container closes the column");
+    CHECK(portal_obstacle_is_container(&in.obstacles[0], &in.bounds) && portal_obstacle_is_container(&in.obstacles[1], &in.bounds),
+          "both page-sized CS views are classified as containers");
+    for (int i = 2; i < in.obstacleCount; i++)
+        CHECK(!portal_obstacle_is_container(&in.obstacles[i], &in.bounds), "a notification cell is not a container");
+
+    // 2. Measured as beta 6 measures: the containers' visible children instead (flashlight, camera, the
+    //    "swipe up" hint), the same twelve cells. The full portal fits under the clock.
+    in = device_11_pro_max();
+    in.obstacles[in.obstacleCount++] = R(46, 896 - 34 - 50 - 22, 50, 50);        // flashlight
+    in.obstacles[in.obstacleCount++] = R(414 - 46 - 50, 896 - 34 - 50 - 22, 50, 50); // camera
+    in.obstacles[in.obstacleCount++] = R(120, 896 - 34 - 20, 174, 18);           // teachable-moment label
+    add_stack(&in, 414, 896, 12);
+    l = portal_place(&in, &pl, 0, &rep);
+    CHECK(l.mode == PORTAL_LAYOUT_FULL && l.diameter == pl.size, "device fixture, children measured: full (%s %.0f)",
+          portal_layout_mode_name(l.mode), l.diameter);
+    CHECK(rep.chosen == 0 && rep.candidates[0].column == PORTAL_COLUMN_PREFERRED, "at the preferred position");
+    CHECK(fabs(l.cy - (262 + PORTAL_GAP + pl.offsetY + pl.size / 2)) < 1e-9, "right under the clock");
+    check_clear(l, &in, "device fixture");
+
+    // 3. Estimated anchor (unknown clock) on the same fixture: still placed, still clear.
+    in.anchorKnown = 0;
+    l = portal_place(&in, &pl, 0, &rep);
+    CHECK(l.mode != PORTAL_LAYOUT_HIDDEN && rep.anchorEstimated, "estimated anchor: placed");
+    check_clear(l, &in, "estimated anchor");
+
+    // 4. Notification-heavy (list style): twelve full-width cells from 300 to the bottom. Nothing fits:
+    //    hidden, every column rejected, with the tallest gap reported.
+    in = device_11_pro_max();
+    for (int i = 0; i < 12; i++) in.obstacles[in.obstacleCount++] = R(8, 300 + i * 72, 398, 64);
+    l = portal_place(&in, &pl, 0, &rep);
+    CHECK(l.mode == PORTAL_LAYOUT_HIDDEN, "notification-heavy list under the clock: hidden");
+    CHECK(rep.candidateCount >= 3 && rep.chosen == -1, "candidates recorded (%d)", rep.candidateCount);
+    // The same list starting lower (360): only the compact orb fits between the clock and it.
+    in = device_11_pro_max();
+    for (int i = 0; i < 12; i++) in.obstacles[in.obstacleCount++] = R(8, 360 + i * 72, 398, 64);
+    l = portal_place(&in, &pl, 0, &rep);
+    CHECK(l.mode == PORTAL_LAYOUT_COMPACT, "list from 360: compact (%s)", portal_layout_mode_name(l.mode));
+    check_clear(l, &in, "list from 360");
+
+    // 5. An alternative column: a centred artwork (200 wide) right under the clock blocks the centre; the
+    //    compact orb goes to the side instead of hiding.
+    in = device_11_pro_max();
+    in.obstacles[in.obstacleCount++] = R(107, 280, 200, 460);
+    l = portal_place(&in, &pl, 0, &rep);
+    CHECK(l.mode != PORTAL_LAYOUT_HIDDEN, "centre blocked: an alternative position (%s)", portal_layout_mode_name(l.mode));
+    CHECK(rep.chosen >= 0 && rep.candidates[rep.chosen].column != PORTAL_COLUMN_PREFERRED, "not the preferred column (%s)",
+          rep.chosen >= 0 ? portal_column_name(rep.candidates[rep.chosen].column) : "-");
+    check_clear(l, &in, "side column");
+
+    // 6. Compact orb mode.
+    in = device_11_pro_max();
+    l = portal_place(&in, &pl, 1, &rep);
+    CHECK(l.mode == PORTAL_LAYOUT_COMPACT && l.diameter == PORTAL_COMPACT_SIZE, "compact orb mode");
+    check_clear(l, &in, "compact mode");
+
+    // 7. Container classification.
+    PortalRect page = R(0, 0, 414, 896);
+    PortalRect r;
+    r = R(0, 0, 414, 896); CHECK(portal_obstacle_is_container(&r, &page), "page-sized: container");
+    r = R(0, 448, 414, 448); CHECK(portal_obstacle_is_container(&r, &page), "half height: container");
+    r = R(8, 600, 398, 160); CHECK(!portal_obstacle_is_container(&r, &page), "media platter: not a container");
+    r = R(8, 300, 398, 64); CHECK(!portal_obstacle_is_container(&r, &page), "notification: not a container");
+    r = R(0, 0, (double)NAN, 10); CHECK(!portal_obstacle_is_container(&r, &page), "NaN: not a container");
+
+    // 8. The Cover Sheet test orb: nonzero, inside the safe area and above the reserve, on every screen.
+    double sizes[][4] = {{320, 568, 20, 0},  {375, 667, 20, 0},  {375, 812, 44, 34}, {390, 844, 47, 34},
+                         {393, 852, 59, 34}, {414, 896, 44, 34}, {428, 926, 47, 34}, {430, 932, 59, 34}};
+    for (int k = 0; k < 8; k++) {
+        PortalRect b = R(0, 0, sizes[k][0], sizes[k][1]);
+        PortalRect sa = R(0, sizes[k][2], sizes[k][0], sizes[k][1] - sizes[k][2] - sizes[k][3]);
+        PortalLayout t = portal_test_orb_layout(&b, &sa);
+        CHECK(t.mode == PORTAL_LAYOUT_FULL && t.diameter == PORTAL_TEST_ORB_SIZE, "test orb %.0fx%.0f: shown", b.w, b.h);
+        CHECK(t.cy - t.diameter / 2 >= sa.y && t.cy + t.diameter / 2 <= sa.y + sa.h - PORTAL_BOTTOM_RESERVE + 1e-9 &&
+                  fabs(t.cx - b.w / 2) < 1e-9,
+              "test orb %.0fx%.0f: inside the safe area", b.w, b.h);
+        // Independent of the solver: the same layout whatever obstacles exist.
+        PortalLayoutInput blocked;
+        memset(&blocked, 0, sizeof blocked);
+        blocked.bounds = b;
+        blocked.safe = sa;
+        blocked.obstacleCount = 1;
+        blocked.obstacles[0] = b;
+        CHECK(portal_place(&blocked, &pl, 0, NULL).mode == PORTAL_LAYOUT_HIDDEN, "a page-sized obstacle hides the full portal");
+        PortalLayout t2 = portal_test_orb_layout(&blocked.bounds, &blocked.safe);
+        CHECK(t2.mode == t.mode && t2.cx == t.cx && t2.cy == t.cy, "test orb ignores obstacles");
+
+        // Screen sizes with a bottom stack of 3 and of 12 notifications: the full portal fits.
+        for (int count = 3; count <= 12; count += 9) {
+            PortalLayoutInput s;
+            memset(&s, 0, sizeof s);
+            s.bounds = b;
+            s.safe = sa;
+            s.anchorKnown = 1;
+            s.anchorBottom = sa.y + 0.30 * sa.h;
+            add_stack(&s, b.w, b.h, count);
+            PortalLayout ls = portal_place(&s, &pl, 0, NULL);
+            CHECK(ls.mode != PORTAL_LAYOUT_HIDDEN, "%.0fx%.0f, %d stacked notifications: placed (%s)", b.w, b.h, count,
+                  portal_layout_mode_name(ls.mode));
+            if (ls.mode != PORTAL_LAYOUT_HIDDEN) check_clear(ls, &s, "screen sizes");
+        }
+    }
+    PortalRect nan = R((double)NAN, 0, 0, 0);
+    CHECK(portal_test_orb_layout(&nan, &nan).mode == PORTAL_LAYOUT_HIDDEN, "test orb: invalid safe area hidden");
+    PortalRect tiny = R(0, 0, 100, 200);
+    CHECK(portal_test_orb_layout(&tiny, &tiny).mode == PORTAL_LAYOUT_HIDDEN, "test orb: too small hidden");
+}
+
+// Hidden must mean no position exists: a brute-force search of every 56 pt orb position (8 pt columns
+// aligned with the solver's scan, 2 pt rows) finds none, and the chosen candidate matches the output.
+static void test_layout_exhaustive(void) {
+    for (int iter = 0; iter < 20000; iter++) {
+        PortalLayoutInput in;
+        memset(&in, 0, sizeof in);
+        double w = rrange(320, 440), h = rrange(568, 960);
+        in.bounds = R(0, 0, w, h);
+        double top = rrange(20, 59), bottom = rrange(0, 34);
+        in.safe = R(0, top, w, h - top - bottom);
+        in.anchorKnown = 1;
+        in.anchorBottom = rrange(top + 60, top + 360);
+        in.obstacleCount = (int)rrange(0, 14);
+        for (int i = 0; i < in.obstacleCount; i++) {
+            double ow = rrange(30, w * 0.7), oh = rrange(20, 200);
+            in.obstacles[i] = R(rrange(-20, w - 20), rrange(top, h), ow, oh);
+        }
+        PortalPlacement pl = {rrange(96, 180), rrange(-120, 120), rrange(-40, 240)};
+        PortalPlacementReport rep;
+        PortalLayout l = portal_place(&in, &pl, 0, &rep);
+        if (l.mode != PORTAL_LAYOUT_HIDDEN) {
+            CHECK(rep.chosen >= 0 && rep.candidates[rep.chosen].result == PORTAL_CANDIDATE_ACCEPTED &&
+                      fabs(rep.candidates[rep.chosen].cx - l.cx) < 1e-9 && fabs(rep.candidates[rep.chosen].cy - l.cy) < 1e-9,
+                  "report matches the result");
+            check_clear(l, &in, "exhaustive");
+            continue;
+        }
+        CHECK(rep.chosen == -1, "hidden: nothing chosen");
+        double d = PORTAL_COMPACT_SIZE, half = d / 2;
+        double left = in.safe.x + PORTAL_EDGE_MARGIN, right = in.safe.x + in.safe.w - PORTAL_EDGE_MARGIN;
+        double y0 = in.anchorBottom + PORTAL_GAP, y1 = in.safe.y + in.safe.h - PORTAL_BOTTOM_RESERVE - PORTAL_GAP;
+        int found = 0;
+        for (double cx = left + half; cx <= right - half + 1e-9 && !found; cx += 8) {
+            for (double cy = y0 + half; cy <= y1 - half + 1e-9 && !found; cy += 2) {
+                PortalRect box = R(cx - half, cy - half, d, d);
+                int clear = 1;
+                for (int i = 0; i < in.obstacleCount && clear; i++) {
+                    PortalRect o = in.obstacles[i];
+                    if (o.y + o.h <= in.anchorBottom) continue;
+                    PortalRect wide = R(o.x - PORTAL_GAP, o.y - PORTAL_GAP, o.w + 2 * PORTAL_GAP, o.h + 2 * PORTAL_GAP);
+                    if (rects_intersect(box, wide)) clear = 0;
+                }
+                if (clear) found = 1;
+            }
+        }
+        CHECK(!found, "hidden although a compact position exists (iter %d)", iter);
+    }
+}
+
 int main(void) {
     test_appearance();
     test_render_plan();
     test_layout_basic();
     test_layout_fuzz();
+    test_layout_device_evidence();
+    test_layout_exhaustive();
     test_menu();
     test_access();
     test_visibility();

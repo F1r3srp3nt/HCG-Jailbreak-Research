@@ -119,7 +119,7 @@ PortalRenderPlan portal_render_plan(const PortalAppearance *appearance, int redu
 
 // ---- Layout ----------------------------------------------------------------
 
-#define PORTAL_MAX_OBSTACLES 32
+#define PORTAL_MAX_OBSTACLES 64
 #define PORTAL_GAP 12.0           // clearance to the clock and to obstacles
 #define PORTAL_EDGE_MARGIN 16.0   // clearance to the screen sides
 #define PORTAL_BOTTOM_RESERVE 128.0 // flashlight, camera and home indicator when not reported
@@ -156,6 +156,83 @@ typedef struct {
 double portal_estimated_anchor(const PortalRect *bounds, const PortalRect *safe);
 PortalLayout portal_layout(const PortalLayoutInput *in, const PortalPlacement *placement);
 const char *portal_layout_mode_name(int mode);
+
+// ---- Adaptive placement (0.1.0~beta6) --------------------------------------
+//
+// The free region is the safe area between the clock / widgets (anchor + gap) and the bottom reserve
+// (flashlight, camera, home indicator), minus PORTAL_EDGE_MARGIN at the sides. Candidates are tried in
+// this order, and the first that fits wins:
+//
+//   for each tier: the chosen size (FULL), then the largest size >= PORTAL_SIZE_MIN (REDUCED), then the
+//   56 pt orb (COMPACT); with `compactOnly` only COMPACT;
+//     for each column: the preferred one (centre + offsetX), the centre, the left edge, the right edge,
+//       and for COMPACT finally a scan of every column 4 pt apart, nearest the preferred column first;
+//       the free vertical gaps in that column (obstacles widened by PORTAL_GAP), and in the gap that
+//       fits, the centre nearest the preferred height (anchor + gap + offsetY + d/2).
+//
+// Nothing that fits is ever discarded in favour of HIDDEN; HIDDEN means that no column (4 pt apart) has a
+// gap of PORTAL_COMPACT_SIZE anywhere in the free region, and the report says which obstacle closed each
+// named column.
+// The result never overlaps an obstacle below the anchor, never goes above the anchor, never into the
+// bottom reserve, never off the safe area.
+
+#define PORTAL_MAX_CANDIDATES 24
+
+typedef enum {
+    PORTAL_COLUMN_PREFERRED = 0,
+    PORTAL_COLUMN_CENTRE,
+    PORTAL_COLUMN_LEFT,
+    PORTAL_COLUMN_RIGHT,
+    PORTAL_COLUMN_SCAN, // COMPACT only: every column 4 pt apart, nearest the preferred one first
+} PortalColumn;
+
+typedef enum {
+    PORTAL_CANDIDATE_ACCEPTED = 0,
+    PORTAL_CANDIDATE_NO_GAP,       // no free gap in the column as tall as the size
+    PORTAL_CANDIDATE_TOO_NARROW,   // the free region is narrower than the size
+    PORTAL_CANDIDATE_REGION_EMPTY, // the free region has no height (anchor at or below the reserve)
+} PortalCandidateResult;
+
+typedef struct {
+    int mode;          // PortalLayoutMode tried
+    int column;        // PortalColumn
+    double diameter;   // size tried (for REDUCED: the largest that fitted, or PORTAL_SIZE_MIN)
+    double cx, cy;     // where it went (accepted) or the column centre (rejected)
+    double largestGap; // tallest free gap in the column, points
+    int blocker;       // obstacle index that ends the tallest gap from below, -1 = the bottom reserve
+    int result;        // PortalCandidateResult
+} PortalCandidate;
+
+typedef struct {
+    PortalRect safe;          // the safe area used
+    double anchor;            // the anchor used
+    int anchorEstimated;      // 1 = estimated from the safe area
+    double regionTop, regionBottom, regionLeft, regionRight; // the free region
+    int obstaclesUsed;        // below the anchor and valid
+    int obstaclesAboveAnchor; // ignored: the clock area
+    int obstaclesInvalid;     // ignored: empty or not finite
+    int candidateCount;
+    PortalCandidate candidates[PORTAL_MAX_CANDIDATES];
+    int chosen;               // index into candidates, -1 = hidden
+} PortalPlacementReport;
+
+// `report` may be NULL. portal_layout() is portal_place() with compactOnly = 0 and no report.
+PortalLayout portal_place(const PortalLayoutInput *in, const PortalPlacement *placement, int compactOnly,
+                          PortalPlacementReport *report);
+const char *portal_column_name(int column);
+const char *portal_candidate_result_name(int result);
+
+// The Cover Sheet test orb: a fixed 88 pt orb, centred horizontally, 40 % down the safe area, kept above
+// the bottom reserve and inside the safe area. It does not use the anchor or the obstacles, so it can be
+// shown independently of the placement solver. HIDDEN only if the safe area cannot hold it.
+#define PORTAL_TEST_ORB_SIZE 88.0
+PortalLayout portal_test_orb_layout(const PortalRect *bounds, const PortalRect *safe);
+
+// A matched obstacle view whose visible rectangle is this large is a container (CSQuickActionsView and
+// CSTeachableMomentsContainerView span the page, with their real content in small children): the host
+// measures its visible children instead of treating the whole rectangle as occupied. 1 if at least half
+// the host's height, or at least 35 % of its area.
+int portal_obstacle_is_container(const PortalRect *visible, const PortalRect *bounds);
 
 // ---- Radial menu -----------------------------------------------------------
 

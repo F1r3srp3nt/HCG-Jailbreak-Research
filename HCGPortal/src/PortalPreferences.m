@@ -25,6 +25,7 @@ NSString *const PortalKeyLowPower = @"lowPower";
 NSString *const PortalKeyApps = @"apps";
 NSString *const PortalKeyDiagnosticLogging = @"diagnosticLogging";
 NSString *const PortalKeyDiagnosticOrb = @"diagnosticOrb";
+NSString *const PortalKeyCompactOrb = @"compactOrb";
 
 NSString *const PortalStatusKeyState = @"state";
 NSString *const PortalStatusKeyDetail = @"detail";
@@ -37,6 +38,9 @@ NSString *const PortalStatusKeyAccess = @"access";
 NSString *const PortalStatusKeyTouch = @"touch";
 NSString *const PortalStatusKeyRender = @"render";
 NSString *const PortalStatusKeyJournal = @"journal";
+NSString *const PortalStatusKeyAttempt = @"attempt";
+NSString *const PortalStatusKeyFailedAttempt = @"failedAttempt";
+NSString *const PortalStatusKeyPreviousAttempt = @"previousLaunchAttempt";
 NSString *const PortalStatusKeyLauncher = @"launcher";
 NSString *const PortalStatusKeyCompanions = @"companions";
 NSString *const PortalStatusKeyLastAction = @"lastAction";
@@ -117,6 +121,7 @@ static BOOL PortalValidBundleIdentifier(NSString *s) {
 @property (nonatomic, readwrite, copy) NSArray<PortalAppShortcut *> *apps;
 @property (nonatomic, readwrite) BOOL diagnosticLogging;
 @property (nonatomic, readwrite) BOOL diagnosticOrb;
+@property (nonatomic, readwrite) BOOL compactOrb;
 @end
 
 static BOOL Bool(NSDictionary *d, NSString *key, BOOL fallback) {
@@ -176,6 +181,7 @@ static NSString *String(NSDictionary *d, NSString *key) {
     s.apps = apps;
     s.diagnosticLogging = Bool(d, PortalKeyDiagnosticLogging, NO);
     s.diagnosticOrb = Bool(d, PortalKeyDiagnosticOrb, NO);
+    s.compactOrb = Bool(d, PortalKeyCompactOrb, NO);
     return s;
 }
 

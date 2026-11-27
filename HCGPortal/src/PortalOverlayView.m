@@ -321,6 +321,14 @@ static NSString *PortalRecognizerName(UIGestureRecognizer *g) {
     return _orb.frame;
 }
 
+- (BOOL)orbHidden {
+    return _orb.hidden;
+}
+
+- (CGFloat)orbAlpha {
+    return _orb.alpha;
+}
+
 - (NSArray<UIControl *> *)itemControls {
     return [_controls copy];
 }

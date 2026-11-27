@@ -154,83 +154,335 @@ static int overlaps_x(const PortalRect *r, double left, double right) {
     return r->x < right && r->x + r->w > left;
 }
 
-PortalLayout portal_layout(const PortalLayoutInput *in, const PortalPlacement *placementIn) {
+static int rect_valid(const PortalRect *r) {
+    return r->w > 0 && r->h > 0 && isfinite(r->x) && isfinite(r->y) && isfinite(r->w) && isfinite(r->h);
+}
+
+typedef struct {
+    double y0, y1; // free interval
+    int blocker;   // obstacle that ends it from below, -1 = the bottom reserve
+} PortalGap;
+
+// Free vertical gaps in [top, bottom] for a column [colL, colR] (already widened by the gap),
+// obstacles widened vertically by PORTAL_GAP. Returns the count (at most PORTAL_MAX_OBSTACLES + 1).
+static int column_gaps(const PortalRect *obstacles, const int *use, int n, double colL, double colR, double top,
+                       double bottom, PortalGap *gaps, int *firstBlocker) {
+    // Blocked intervals, sorted by start (insertion sort; n <= 64).
+    double b0[PORTAL_MAX_OBSTACLES], b1[PORTAL_MAX_OBSTACLES];
+    int who[PORTAL_MAX_OBSTACLES];
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        if (!use[i]) continue;
+        const PortalRect *r = &obstacles[i];
+        if (!overlaps_x(r, colL, colR)) continue;
+        double y0 = r->y - PORTAL_GAP, y1 = r->y + r->h + PORTAL_GAP;
+        if (y1 <= top || y0 >= bottom) continue;
+        int k = m++;
+        while (k > 0 && b0[k - 1] > y0) {
+            b0[k] = b0[k - 1];
+            b1[k] = b1[k - 1];
+            who[k] = who[k - 1];
+            k--;
+        }
+        b0[k] = y0;
+        b1[k] = y1;
+        who[k] = i;
+    }
+    if (firstBlocker) *firstBlocker = m ? who[0] : -1;
+    int count = 0;
+    double cursor = top;
+    for (int k = 0; k < m; k++) {
+        if (b0[k] > cursor) {
+            gaps[count].y0 = cursor;
+            gaps[count].y1 = b0[k];
+            gaps[count].blocker = who[k];
+            count++;
+        }
+        if (b1[k] > cursor) cursor = b1[k];
+    }
+    if (bottom > cursor) {
+        gaps[count].y0 = cursor;
+        gaps[count].y1 = bottom;
+        gaps[count].blocker = -1;
+        count++;
+    }
+    return count;
+}
+
+static double clamp_range(double v, double lo, double hi) {
+    if (v < lo) v = lo;
+    if (v > hi) v = hi;
+    return v;
+}
+
+PortalLayout portal_place(const PortalLayoutInput *in, const PortalPlacement *placementIn, int compactOnly,
+                          PortalPlacementReport *report) {
     PortalPlacement placement = *placementIn;
     portal_placement_clamp(&placement);
     PortalLayout out;
     memset(&out, 0, sizeof out);
     out.mode = PORTAL_LAYOUT_HIDDEN;
+    PortalPlacementReport scratch;
+    PortalPlacementReport *rep = report ? report : &scratch;
+    memset(rep, 0, sizeof *rep);
+    rep->chosen = -1;
 
     PortalRect safe = in->safe;
-    if (!(safe.w > 0 && safe.h > 0) || !isfinite(safe.x) || !isfinite(safe.y)) safe = in->bounds;
-    if (!(safe.w > 2 * PORTAL_EDGE_MARGIN + PORTAL_COMPACT_SIZE) || !(safe.h > 0)) return out;
+    if (!rect_valid(&safe)) safe = in->bounds;
+    rep->safe = safe;
+    if (!rect_valid(&safe) || !(safe.w > 2 * PORTAL_EDGE_MARGIN + PORTAL_COMPACT_SIZE)) return out;
 
-    double anchor = (in->anchorKnown && isfinite(in->anchorBottom)) ? in->anchorBottom
-                                                                    : portal_estimated_anchor(&in->bounds, &safe);
+    int estimated = !(in->anchorKnown && isfinite(in->anchorBottom));
+    double anchor = estimated ? portal_estimated_anchor(&in->bounds, &safe) : in->anchorBottom;
     if (anchor < safe.y) anchor = safe.y;
     out.anchor = anchor;
+    rep->anchor = anchor;
+    rep->anchorEstimated = estimated;
 
-    double d = placement.size;
     double left = safe.x + PORTAL_EDGE_MARGIN, right = safe.x + safe.w - PORTAL_EDGE_MARGIN;
-    double midX = safe.x + safe.w / 2.0;
+    double top = anchor + PORTAL_GAP;
+    double bottom = safe.y + safe.h - PORTAL_BOTTOM_RESERVE - PORTAL_GAP;
+    rep->regionTop = top;
+    rep->regionBottom = bottom;
+    rep->regionLeft = left;
+    rep->regionRight = right;
+    out.floor = bottom + PORTAL_GAP;
 
-    // Floor: the highest obstacle edge below the anchor in the portal's column
-    // (measured at the chosen size, so a smaller portal is inside it too),
-    // otherwise the reserved bottom area (flashlight, camera, home indicator).
-    double cx = midX + placement.offsetX;
-    {
-        double half = d / 2.0;
-        if (cx - half < left) cx = left + half;
-        if (cx + half > right) cx = right - half;
-    }
-    double colL = cx - d / 2.0 - PORTAL_GAP, colR = cx + d / 2.0 + PORTAL_GAP;
-    double floorY = safe.y + safe.h - PORTAL_BOTTOM_RESERVE;
     int n = in->obstacleCount;
     if (n < 0) n = 0;
     if (n > PORTAL_MAX_OBSTACLES) n = PORTAL_MAX_OBSTACLES;
+    int use[PORTAL_MAX_OBSTACLES];
     for (int i = 0; i < n; i++) {
         const PortalRect *r = &in->obstacles[i];
-        if (!(r->w > 0 && r->h > 0) || !isfinite(r->x) || !isfinite(r->y)) continue;
-        if (r->y + r->h <= anchor) continue; // entirely above the anchor: part of the clock area
-        if (!overlaps_x(r, colL, colR)) continue;
-        double top = r->y < anchor ? anchor : r->y;
-        if (top < floorY) floorY = top;
-    }
-    double band = floorY - PORTAL_GAP - (anchor + PORTAL_GAP);
-    if (band >= placement.size) {
-        d = placement.size;
-        out.mode = PORTAL_LAYOUT_FULL;
-    } else if (band >= PORTAL_SIZE_MIN) {
-        d = band;
-        out.mode = PORTAL_LAYOUT_REDUCED;
-    } else if (band >= PORTAL_COMPACT_SIZE) {
-        d = PORTAL_COMPACT_SIZE;
-        out.mode = PORTAL_LAYOUT_COMPACT;
-    } else {
-        out.mode = PORTAL_LAYOUT_HIDDEN;
-        out.floor = floorY;
-        return out;
+        use[i] = 0;
+        if (!rect_valid(r)) {
+            rep->obstaclesInvalid++;
+        } else if (r->y + r->h <= anchor) {
+            rep->obstaclesAboveAnchor++; // entirely above the anchor: part of the clock area
+        } else {
+            use[i] = 1;
+            rep->obstaclesUsed++;
+        }
     }
 
-    double half = d / 2.0;
-    if (cx - half < left) cx = left + half;
-    if (cx + half > right) cx = right - half;
-    double top = anchor + PORTAL_GAP;
-    double bottom = floorY - PORTAL_GAP;
-    double cy;
-    if (out.mode == PORTAL_LAYOUT_FULL) {
-        cy = top + placement.offsetY + half;
-        if (cy - half < top) cy = top + half;
-        if (cy + half > bottom) cy = bottom - half;
-    } else {
-        cy = (top + bottom) / 2.0; // squeezed: centre in the free band
+    double midX = safe.x + safe.w / 2.0;
+    int tiers[3], tierCount = 0;
+    if (!compactOnly) {
+        tiers[tierCount++] = PORTAL_LAYOUT_FULL;
+        tiers[tierCount++] = PORTAL_LAYOUT_REDUCED;
     }
-    out.cx = cx;
-    out.cy = cy;
-    out.diameter = d;
-    out.hitRadius = half < 22.0 ? 22.0 : half;
-    out.floor = floorY;
+    tiers[tierCount++] = PORTAL_LAYOUT_COMPACT;
+
+    for (int t = 0; t < tierCount; t++) {
+        int mode = tiers[t];
+        // Column width: the chosen size for FULL and REDUCED (so a smaller portal is inside it too).
+        double w = mode == PORTAL_LAYOUT_COMPACT ? PORTAL_COMPACT_SIZE : placement.size;
+        double need = mode == PORTAL_LAYOUT_FULL ? placement.size
+                      : mode == PORTAL_LAYOUT_REDUCED ? PORTAL_SIZE_MIN : PORTAL_COMPACT_SIZE;
+        double done[4];
+        int doneCount = 0;
+        for (int col = PORTAL_COLUMN_PREFERRED; col <= PORTAL_COLUMN_RIGHT; col++) {
+            if (rep->candidateCount >= PORTAL_MAX_CANDIDATES) break;
+            PortalCandidate *c = &rep->candidates[rep->candidateCount];
+            memset(c, 0, sizeof *c);
+            c->mode = mode;
+            c->column = col;
+            c->diameter = need;
+            c->blocker = -1;
+            if (bottom - top < need) {
+                c->result = PORTAL_CANDIDATE_REGION_EMPTY;
+                c->largestGap = bottom > top ? bottom - top : 0;
+                c->cx = midX;
+                rep->candidateCount++;
+                break; // the same for every column
+            }
+            if (right - left < w) {
+                c->result = PORTAL_CANDIDATE_TOO_NARROW;
+                c->cx = midX;
+                rep->candidateCount++;
+                break;
+            }
+            double cx = col == PORTAL_COLUMN_PREFERRED ? midX + placement.offsetX
+                        : col == PORTAL_COLUMN_CENTRE ? midX
+                        : col == PORTAL_COLUMN_LEFT ? left + w / 2.0 : right - w / 2.0;
+            cx = clamp_range(cx, left + w / 2.0, right - w / 2.0);
+            int duplicate = 0;
+            for (int k = 0; k < doneCount; k++)
+                if (fabs(done[k] - cx) < 1.0) duplicate = 1;
+            if (duplicate) continue;
+            done[doneCount++] = cx;
+            c->cx = cx;
+
+            PortalGap gaps[PORTAL_MAX_OBSTACLES + 1];
+            int first = -1;
+            int g = column_gaps(in->obstacles, use, n, cx - w / 2.0 - PORTAL_GAP, cx + w / 2.0 + PORTAL_GAP, top, bottom, gaps, &first);
+            c->blocker = first; // the first obstacle in the column, until a gap names its own
+            int best = -1;
+            double bestScore = (double)INFINITY;
+            for (int k = 0; k < g; k++) {
+                double h = gaps[k].y1 - gaps[k].y0;
+                if (h > c->largestGap) {
+                    c->largestGap = h;
+                    c->blocker = gaps[k].blocker;
+                }
+                if (h < need) continue;
+                double score;
+                if (mode == PORTAL_LAYOUT_REDUCED) {
+                    score = -h; // the largest portal
+                } else {
+                    double half = need / 2.0;
+                    double pref = top + placement.offsetY + half;
+                    double cy = clamp_range(pref, gaps[k].y0 + half, gaps[k].y1 - half);
+                    score = fabs(cy - pref);
+                }
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = k;
+                }
+            }
+            rep->candidateCount++;
+            if (best < 0) {
+                c->result = PORTAL_CANDIDATE_NO_GAP;
+                c->cy = (top + bottom) / 2.0;
+                continue;
+            }
+
+            double h = gaps[best].y1 - gaps[best].y0;
+            double d = mode == PORTAL_LAYOUT_REDUCED ? (h < placement.size ? h : placement.size) : need;
+            double half = d / 2.0;
+            double cy;
+            if (mode == PORTAL_LAYOUT_REDUCED) {
+                cy = (gaps[best].y0 + gaps[best].y1) / 2.0; // squeezed: centred in the free gap
+            } else {
+                cy = clamp_range(top + placement.offsetY + half, gaps[best].y0 + half, gaps[best].y1 - half);
+            }
+            c->diameter = d;
+            c->cy = cy;
+            c->result = PORTAL_CANDIDATE_ACCEPTED;
+            rep->chosen = rep->candidateCount - 1;
+            out.mode = mode;
+            out.cx = cx;
+            out.cy = cy;
+            out.diameter = d;
+            out.hitRadius = half < 22.0 ? 22.0 : half;
+            out.floor = gaps[best].y1 + PORTAL_GAP;
+            return out;
+        }
+        if (mode != PORTAL_LAYOUT_COMPACT || bottom - top < need || right - left < w) continue;
+        // COMPACT: scan every column 4 pt apart, nearest the preferred column first.
+        if (rep->candidateCount >= PORTAL_MAX_CANDIDATES) break;
+        PortalCandidate *c = &rep->candidates[rep->candidateCount++];
+        memset(c, 0, sizeof *c);
+        c->mode = mode;
+        c->column = PORTAL_COLUMN_SCAN;
+        c->diameter = need;
+        c->blocker = -1;
+        c->result = PORTAL_CANDIDATE_NO_GAP;
+        double lo = left + w / 2.0, hi = right - w / 2.0;
+        double pref = clamp_range(midX + placement.offsetX, lo, hi);
+        int steps = (int)floor((hi - lo) / 4.0);
+        if (steps > 400) steps = 400;
+        double bestScore = (double)INFINITY, bestCx = 0, bestCy = 0, bestY1 = 0;
+        for (int k = 0; k <= steps; k++) {
+            double cx = lo + 4.0 * k;
+            double dx = fabs(cx - pref);
+            if (dx >= bestScore) continue; // a nearer column already fits
+            PortalGap gaps[PORTAL_MAX_OBSTACLES + 1];
+            int first = -1;
+            int g = column_gaps(in->obstacles, use, n, cx - w / 2.0 - PORTAL_GAP, cx + w / 2.0 + PORTAL_GAP, top, bottom, gaps, &first);
+            if (c->largestGap <= 0 && c->blocker < 0) c->blocker = first;
+            double half = need / 2.0, prefY = top + placement.offsetY + half;
+            double colBest = (double)INFINITY, colCy = 0, colY1 = 0;
+            for (int j = 0; j < g; j++) {
+                double h = gaps[j].y1 - gaps[j].y0;
+                if (h > c->largestGap) {
+                    c->largestGap = h;
+                    c->blocker = gaps[j].blocker;
+                }
+                if (h < need) continue;
+                double cy = clamp_range(prefY, gaps[j].y0 + half, gaps[j].y1 - half);
+                if (fabs(cy - prefY) < colBest) {
+                    colBest = fabs(cy - prefY);
+                    colCy = cy;
+                    colY1 = gaps[j].y1;
+                }
+            }
+            if (colBest < (double)INFINITY) {
+                // Columns are compared by horizontal distance; the height only breaks ties.
+                bestScore = dx;
+                bestCx = cx;
+                bestCy = colCy;
+                bestY1 = colY1;
+            }
+        }
+        if (bestScore < (double)INFINITY) {
+            c->cx = bestCx;
+            c->cy = bestCy;
+            c->result = PORTAL_CANDIDATE_ACCEPTED;
+            rep->chosen = rep->candidateCount - 1;
+            out.mode = mode;
+            out.cx = bestCx;
+            out.cy = bestCy;
+            out.diameter = need;
+            out.hitRadius = need / 2.0 < 22.0 ? 22.0 : need / 2.0;
+            out.floor = bestY1 + PORTAL_GAP;
+            return out;
+        }
+        c->cx = pref;
+        c->cy = (top + bottom) / 2.0;
+    }
     return out;
+}
+
+int portal_obstacle_is_container(const PortalRect *visible, const PortalRect *bounds) {
+    if (!rect_valid(visible) || !rect_valid(bounds)) return 0;
+    return visible->h >= 0.5 * bounds->h || visible->w * visible->h >= 0.35 * bounds->w * bounds->h;
+}
+
+PortalLayout portal_layout(const PortalLayoutInput *in, const PortalPlacement *placementIn) {
+    return portal_place(in, placementIn, 0, NULL);
+}
+
+PortalLayout portal_test_orb_layout(const PortalRect *bounds, const PortalRect *safeIn) {
+    PortalLayout out;
+    memset(&out, 0, sizeof out);
+    out.mode = PORTAL_LAYOUT_HIDDEN;
+    PortalRect safe = *safeIn;
+    if (!rect_valid(&safe)) safe = *bounds;
+    if (!rect_valid(&safe)) return out;
+    double d = PORTAL_TEST_ORB_SIZE, half = d / 2.0;
+    double lo = safe.y + half + PORTAL_GAP;
+    double hi = safe.y + safe.h - PORTAL_BOTTOM_RESERVE - half;
+    if (safe.w < d + 2 * PORTAL_EDGE_MARGIN || hi < lo) return out;
+    out.mode = PORTAL_LAYOUT_FULL;
+    out.diameter = d;
+    out.hitRadius = half;
+    out.cx = safe.x + safe.w / 2.0;
+    out.cy = clamp_range(safe.y + 0.40 * safe.h, lo, hi);
+    out.anchor = safe.y;
+    out.floor = hi + half;
+    return out;
+}
+
+const char *portal_column_name(int column) {
+    switch (column) {
+        case PORTAL_COLUMN_PREFERRED: return "preferred";
+        case PORTAL_COLUMN_CENTRE: return "centre";
+        case PORTAL_COLUMN_LEFT: return "left";
+        case PORTAL_COLUMN_RIGHT: return "right";
+        case PORTAL_COLUMN_SCAN: return "scan";
+        default: return "?";
+    }
+}
+
+const char *portal_candidate_result_name(int result) {
+    switch (result) {
+        case PORTAL_CANDIDATE_ACCEPTED: return "accepted";
+        case PORTAL_CANDIDATE_NO_GAP: return "no gap";
+        case PORTAL_CANDIDATE_TOO_NARROW: return "too narrow";
+        case PORTAL_CANDIDATE_REGION_EMPTY: return "region empty";
+        default: return "?";
+    }
 }
 
 const char *portal_layout_mode_name(int mode) {

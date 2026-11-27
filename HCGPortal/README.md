@@ -33,6 +33,30 @@ first** — the normal iOS request — and only the action you chose runs after 
 
 ## Status
 
+> **0.1.0~beta6: layout repair from the beta 5 device evidence (not published, not device-validated).**
+>
+> - Evidence: on an iPhone 11 Pro Max (iOS 17.4), beta 5 attached but hid ("no room"). Page-sized
+>   `CSQuickActionsView` and `CSTeachableMomentsContainerView` were counted as occupied over their whole frames.
+> - Fixes:
+>   - Obstacles are measured as visible rectangles, with containers' children measured instead.
+>   - Adaptive placement (`portal_place`) and a Compact Orb setting.
+>   - A fixed 88 pt test orb, independent of the solver.
+>   - A persistent **Last Presentation Attempt** report.
+> - Physical test: `docs/QUALIFICATION_0.1.0-beta6.md`.
+>
+> Package: `com.hakmicapitalgroup.portal_0.1.0~beta6_iphoneos-arm64.deb`, 419,228 bytes, SHA-256
+> `5100cb1fe952cf429b53a57e7980756ef85e631e353c3dd1b9b2a0b69bb1b617`, commit `5327551`, *HCG Portal build* run
+> [45917458353](https://github.com/F1r3srp3nt/HCG-Jailbreak-Research/actions/runs/45917458353) (artifact 15163370078).
+>
+> - Native build: Xcode 16.4, arm64e ABI `0x80000002`, build ID `5327551f4884`.
+> - `validate.sh --require-new-abi`: 0 failures / 0 warnings, in CI and on the downloaded bytes.
+> - Host tests: 4,132,046 checks, including the device fixtures and an exhaustive placement search.
+> - Simulator runtime tests: passed.
+> - Simulator preview [45917458399](https://github.com/F1r3srp3nt/HCG-Jailbreak-Research/actions/runs/45917458399):
+>   180/180, including the beta 5 device configuration.
+>
+> These are Simulator results only, not physical rendering.
+
 > **0.1.0~beta5: diagnostic candidate for physical-device rendering (not published, not device-validated).**
 >
 > - Settings › HCG Portal adds three tools:
